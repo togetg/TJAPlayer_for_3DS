@@ -31,7 +31,7 @@ include $(DEVKITARM)/3ds_rules
 #     - icon.png
 #     - <libctru folder>/default_icon.png
 #---------------------------------------------------------------------------------
-TARGET		:=	$(notdir $(CURDIR))
+TARGET		:=	TJAPlayer_for_3DS
 BUILD		:=	build
 SOURCES		:=	source
 DATA		:=	data
@@ -40,12 +40,16 @@ GRAPHICS	:=	gfx
 ROMFS		:=	romfs
 GFXBUILD	:=	$(ROMFS)/gfx
 #---------------------------------------------------------------------------------
-APP_VER					:= 1056 #1024.16.1?
-APP_TITLE				:= TJAPlayer for 3DS
-APP_DESCRIPTION			:= TJAPlayer for 3DS - Music game of the TJA file.
+# バージョンはここだけで決める(アプリ内の表示 VERSION と、CIA の APP_VER の両方をここから作る)
+VERSION_MAJOR			:= 2
+VERSION_MINOR			:= 0
+VERSION_MICRO			:= 0
+APP_VER					:= $(shell expr $(VERSION_MAJOR) \* 1024 + $(VERSION_MINOR) \* 16 + $(VERSION_MICRO))
+APP_TITLE				:= TJAPlayer for 3DS 2
+APP_DESCRIPTION			:= Play taiko charts (TJA, etc.) on 3DS
 APP_AUTHOR				:= Togetoge
-PRODUCT_CODE			:= CTR-HB-TJAP
-UNIQUE_ID				:= 0xB7655
+PRODUCT_CODE			:= CTR-HB-TJAP2
+UNIQUE_ID				:= 0x876C0
 
 BANNER_AUDIO			:= resource/banner.wav
 BANNER_IMAGE			:= resource/banner.cgfx
@@ -62,9 +66,39 @@ CFLAGS	:=	-g -Wall -O2 -mword-relocations \
 			-fomit-frame-pointer -ffunction-sections \
 			$(ARCH)
 
-CFLAGS	+=	$(INCLUDE) -DARM11 -D_3DS
+CFLAGS	+=	$(INCLUDE) -D__3DS__ -DVERSION=\"$(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_MICRO)\"
+ifneq ($(SELFTEST),)
+CFLAGS	+=	-DTJA_SELFTEST
+ifneq ($(SELFTEST_ROOT),)
+CFLAGS	+=	-DSELFTEST_ROOT=\"$(SELFTEST_ROOT)\"
+endif
+endif
+ifneq ($(PLAYTEST),)
+CFLAGS	+=	-DTJA_PLAYTEST -DPLAYTEST_ROOT=\"$(PLAYTEST_ROOT)\"
+endif
+ifneq ($(AUTOSTART),)
+CFLAGS	+=	-DTJA_AUTOSTART
+endif
+ifneq ($(ENDFX_FORCE),)
+CFLAGS	+=	-DENDFX_FORCE=$(ENDFX_FORCE)
+endif
+ifneq ($(SNAKETEST),)
+CFLAGS	+=	-DTJA_SNAKETEST
+endif
+ifneq ($(DSPWARNTEST),)
+CFLAGS	+=	-DTJA_DSPWARNTEST
+endif
+ifneq ($(SCANLOG),)
+CFLAGS	+=	-DTJA_SCANLOG
+endif
+ifneq ($(SEEKBENCH),)
+CFLAGS	+=	-DSEEK_BENCH
+endif
+ifneq ($(SYNCLOG),)
+CFLAGS	+=	-DSYNC_LOG
+endif
 
-CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++11
+CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++17
 
 ASFLAGS	:=	-g $(ARCH)
 LDFLAGS	=	-specs=3dsx.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
@@ -162,14 +196,19 @@ else
 endif
 
 ifeq ($(strip $(NO_SMDH)),)
+ifneq ($(wildcard $(CURDIR)/resource/icon_3dsx.icn),)
+	# 言語ごとの説明文入りのアイコン(tools/make_icon_icn.py で作る)を 3dsx に使う
+	export _3DSXFLAGS += --smdh=$(CURDIR)/resource/icon_3dsx.icn
+else
 	export _3DSXFLAGS += --smdh=$(CURDIR)/$(TARGET).smdh
+endif
 endif
 
 ifneq ($(ROMFS),)
 	export _3DSXFLAGS += --romfs=$(CURDIR)/$(ROMFS)
 endif
 
-.PHONY: all clean
+.PHONY: all clean 3dsx cia
 
 #---------------------------------------------------------------------------------
 MAKEROM      ?= makerom
@@ -203,9 +242,19 @@ all: $(BUILD) $(GFXBUILD) $(DEPSDIR) $(ROMFS_T3XFILES) $(T3XHFILES)
 	@echo Building 3dsx...
 	@$(MAKE) -j -s --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
 	@echo
+	@if command -v $(BANNERTOOL) >/dev/null 2>&1 && command -v $(MAKEROM) >/dev/null 2>&1; then \
+		$(MAKE) --no-print-directory cia; \
+	else \
+		echo "makerom / bannertool not found in PATH: skipped building cia"; \
+	fi
+
+#---------------------------------------------------------------------------------
+cia: 3dsx
 	@echo Building cia...
 	@$(BANNERTOOL) makebanner $(BANNER_IMAGE_ARG) $(BANNER_IMAGE) $(BANNER_AUDIO_ARG) $(BANNER_AUDIO) -o $(BUILD)/banner.bnr
-	@$(BANNERTOOL) makesmdh -s "$(APP_TITLE)" -l "$(APP_DESCRIPTION)" -p $(APP_AUTHOR) -i $(APP_ICON) -o $(BUILD)/icon.icn
+	@# resource/icon.icn: tools/make_icon_icn.py で作る(HOME メニューは長いタイトルの欄を名前に使うので、そこもタイトル)。無ければ英語だけで作る
+	@if [ -f resource/icon.icn ]; then cp resource/icon.icn $(BUILD)/icon.icn; \
+	else $(BANNERTOOL) makesmdh -s "$(APP_TITLE)" -l "$(APP_TITLE)" -p "$(APP_AUTHOR)" -i $(APP_ICON) -o $(BUILD)/icon.icn; fi
 	@$(MAKEROM) -f cia -o $(OUTPUT).cia -target t -exefslogo $(MAKEROM_ARGS) -ver $(APP_VER)
 
 #---------------------------------------------------------------------------------

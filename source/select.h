@@ -1,28 +1,51 @@
-﻿#pragma once
-#include "result.h"
+#pragma once
+#include "common.h"
+#include "tja.h"
 
-typedef struct {
+struct Genre {
+	std::string name;
+	std::string path;
+	int color;
+	int font_color;
+	bool opened;
+	int parent;			// 入れ子のジャンル(box.def の中の box.def)の親。-1 = 一番上
+	int depth;			// 入れ子の深さ(一番上 = 0)
+	std::string name_base;	// 言語の指定の無い名前(空なら name をそのまま使う)
+	std::string name_loc;	// 言語別の名前(box.def の #TITLEJA など。SongEntry::loc と同じ形)
+};
 
-	int level[5],x,y,tmp,genre;
-	char title[256],path[256],tja[256],wave[256];
-	bool course[5],course_exist[5];
-} LIST_T;
+// 設定の言語に合わせて曲名とジャンル名を入れ替える(言語を変えた時。曲フォルダは読み直さない)
+void select_relocalize();
 
-typedef struct {
+extern std::vector<SongEntry> g_songs;
+extern std::vector<Genre> g_genres;
 
-	int genre_color,font_color;
-	char name[256], path[256];
-	bool isOpened;
-} GENRE_T;
+// 曲フォルダを走査する。progress は数曲ごとに呼ばれ、false を返すと中断
+typedef bool (*ScanProgressFn)(int songs_found);
+void select_scan(ScanProgressFn progress, const char* root = NULL);
+// キャッシュから一覧を作る(フォルダは読まない)。キャッシュが無ければ false
+bool select_load_cache();
+// キャッシュはあるが曲フォルダが変わっていて、読み込み画面で一覧を更新する時(select_load_cache の後で使う)
+bool select_list_outdated();
+// フォルダの確認を裏で始める。変化があれば select_bg_poll(選曲画面で毎フレーム)が一覧を入れ替える
+void select_bg_verify_start();
+bool select_bg_poll();
+bool select_bg_busy();
+// 裏の曲リストの確認を止める/再開する(演奏中は止めて、演奏を重くしない)
+void select_bg_pause(bool pause);
+void select_bg_stop();
 
-void disp_file_list();
-void load_file_main();
-void update_cursor(int knd);
-void get_SelectedId(LIST_T *TMP, int *arg);
-void draw_select_text(float x, float y, const char* text, int color = 0xffffff);
-bool get_isGameStart();
-void select_ini();
-void draw_option_text(float x, float y, const char *text, bool state, float *width, float *height,float sizex=0.7,float sizey = 0.7);
-void draw_result_text(float x, float y, float size, const char *text);
-void get_result(RESULT_T *Result);
-void calc_result_text(const char *text, float *width, float *height);
+enum SELECT_RESULT {
+	SELRESULT_NONE = 0,
+	SELRESULT_START,
+	SELRESULT_EXIT,
+};
+
+// 上画面に選曲リストを描画し入力を処理する
+int select_update(u32 kDown, u32 kRepeat, int* song_id, int* course);
+void select_reset_course_mode();
+// 検索のキーボードを開く必要があれば開く(描画フレームの外で呼ぶこと)
+bool select_handle_search();	// 検索のキーボード(描画フレームの外で呼ぶ)。開いたら true
+void select_preview_stop();
+std::string select_current_key();				// 今選んでいる曲(保存用)
+void select_restore(const std::string& key);	// 保存しておいた曲にカーソルを合わせる	// 選曲画面の曲再生を止める
