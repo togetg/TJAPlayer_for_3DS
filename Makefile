@@ -79,11 +79,20 @@ endif
 ifneq ($(AUTOSTART),)
 CFLAGS	+=	-DTJA_AUTOSTART
 endif
+ifneq ($(DEMO),)
+CFLAGS	+=	-DTJA_DEMO
+endif
 ifneq ($(ENDFX_FORCE),)
 CFLAGS	+=	-DENDFX_FORCE=$(ENDFX_FORCE)
 endif
 ifneq ($(SNAKETEST),)
 CFLAGS	+=	-DTJA_SNAKETEST
+endif
+ifneq ($(PRTEST),)
+CFLAGS	+=	-DTJA_PRTEST
+endif
+ifneq ($(SNAKEBODY),)
+CFLAGS	+=	-DTJA_SNAKEBODY
 endif
 ifneq ($(DSPWARNTEST),)
 CFLAGS	+=	-DTJA_DSPWARNTEST
@@ -93,6 +102,9 @@ CFLAGS	+=	-DTJA_SCANLOG
 endif
 ifneq ($(SEEKBENCH),)
 CFLAGS	+=	-DSEEK_BENCH
+endif
+ifneq ($(FUZZ),)
+CFLAGS	+=	-DTJA_FUZZ -DFUZZ=$(FUZZ)
 endif
 ifneq ($(SYNCLOG),)
 CFLAGS	+=	-DSYNC_LOG

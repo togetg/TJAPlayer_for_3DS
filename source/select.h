@@ -29,10 +29,23 @@ bool select_load_cache();
 bool select_list_outdated();
 // フォルダの確認を裏で始める。変化があれば select_bg_poll(選曲画面で毎フレーム)が一覧を入れ替える
 void select_bg_verify_start();
+// キャッシュが無い(初めての起動)・曲フォルダが変わった時: 空の一覧で選曲画面を出し、裏で読んだ曲を数秒ごとに写す。
+// restore_key の曲が見つかったらカーソルを合わせる(それまでにカーソルを動かしていなければ)
+void select_bg_start_initial(const std::string& restore_key);
+bool select_bg_incremental();
+std::string select_pending_key();	// まだ見つかっていない前回の曲(無ければ "")
 bool select_bg_poll();
+struct SongEntry;
+const SongEntry& select_fresh_song(const SongEntry& s);	// 裏で読み直した新しい情報があればそれ(まだ一覧を入れ替えていない時)、無ければ s
 bool select_bg_busy();
 // 裏の曲リストの確認を止める/再開する(演奏中は止めて、演奏を重くしない)
 void select_bg_pause(bool pause);
+void select_bg_hold(bool hold);		// キーボードを開く間、裏の確認を止める
+bool select_bg_idle();				// 裏の確認が止まっている(または終わっている)
+void select_toast(const std::string& msg, double sec);	// 上画面に一時メッセージを出す(\n で改行)
+void select_request_search();		// 検索のキーボードを開く(オプションの検索ボックスから)
+const char* select_query();		// 今の検索の文字列(空なら検索していない)
+bool select_search_pending();		// 検索のキーボードを開く予定がある
 void select_bg_stop();
 
 enum SELECT_RESULT {

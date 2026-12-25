@@ -224,17 +224,42 @@ struct ChartEvent {
 	uint8_t branch;
 };
 
+// 分岐の条件(OpenTaiko と同じく、1文字目が大文字なら大きい音符だけを数える。s は大文字小文字を区別しない)
 enum BRANCH_CONDITION {
-	BRANCH_COND_ROLL = 0,		// r
-	BRANCH_COND_PRECISION,		// p
-	BRANCH_COND_SCORE,			// s
-	BRANCH_COND_NONE,			// d(TJAPlayer3 では常に 0)
+	BRANCH_COND_ROLL = 0,		// r  連打の打数(風船は含めない。TJAPlayer3 と同じ)
+	BRANCH_COND_PRECISION,		// p  精度(良 + 可×0.5) ÷ 音符数 (%)
+	BRANCH_COND_SCORE,			// s  スコア
+	BRANCH_COND_NONE,			// 使わない(常に 0)
+	BRANCH_COND_KEEP,			// 条件なし(#BRANCHSTART だけ・lc: / lt など): 今の分岐のまま
+	BRANCH_COND_PRECISION_BIG,	// P  大きい音符の精度
+	BRANCH_COND_PERFECT_RATE,	// pp 良の割合 (%)
+	BRANCH_COND_PERFECT_RATE_BIG,	// PP
+	BRANCH_COND_PERFECT,		// jp 良の数
+	BRANCH_COND_PERFECT_BIG,	// JP(d も OpenTaiko と同じくこれ)
+	BRANCH_COND_NICE,			// jg 可の数
+	BRANCH_COND_NICE_BIG,		// JG
+	BRANCH_COND_BAD,			// jb 不可の数
+	BRANCH_COND_BAD_BIG,		// JB
+	BRANCH_COND_ROLL_BIG,		// R  大連打の打数
+	BRANCH_COND_BALLOON,		// rb 風船・くす玉の打数
+	BRANCH_COND_BALLOON_BIG,	// RB くす玉の打数
+};
+
+// 分岐の条件の比べ方(#BRANCHSTART の4番目)
+enum BRANCH_RANGE {
+	BRANCH_RANGE_M = 0,	// m / me / 省略: ≥
+	BRANCH_RANGE_L,		// l: <
+	BRANCH_RANGE_LE,	// le: ≤
+	BRANCH_RANGE_E,		// e: =
+	BRANCH_RANGE_MT,	// mt: >
+	BRANCH_RANGE_D,		// d: ≠(判定が逆になる)
 };
 
 struct BranchPoint {
 	double judge_time;	// 分岐を決定する時刻(分岐の1小節前)
 	double start_time;	// 分岐区間の開始時刻
 	int condition;
+	int range;			// BRANCH_RANGE
 	double x, y;		// 玄人 / 達人 の条件値
 	uint8_t branch;		// この分岐命令自体が属する分岐
 };
@@ -262,6 +287,7 @@ struct Chart {
 	bool hidden_branch;		// HIDDENBRANCH: 最初に分岐するまで分岐を表示しない
 	int scroll_mode;		// SCROLL_MODE: 譜面のどこかで BMSCROLL/HBSCROLL を使っていれば SCROLL_NORMAL 以外(方式は音符ごとの smode)
 	int gauge_incr;			// GAUGE_INCR
+	double total = -1;		// TOTAL: 全部良の時の魂ゲージの増え方の合計(満タン = 100)。マイナスなら既定
 	int level_icon = 0;	// LEVEL の小数(SongEntry::level_icon と同じ)
 	double first_time;	// 最初の小節線/ノーツの時刻
 	double last_time;	// 最後のノーツの終了時刻
@@ -278,6 +304,7 @@ struct ChartOption {
 	double offset;		// ユーザーオフセット(秒)
 	double random;		// 0, 0.25, 0.5
 	bool swap;			// あべこべ
+	int player;			// 1 / 2: STYLE:Double の譜面で遊ぶ側(#START P1 / P2)
 };
 
 // ヘッダ部分だけを解析して選曲リスト用の情報を得る

@@ -55,6 +55,25 @@ void run_selftest(const char* root, const char* log_path) {
 				fprintf(fp, "  X|title=%s|sub=%s|genre=%s|bpm=%.2f|lv=%d|mode=%d|tempo=%d|jpos=%d|lyric=%d|hidbr=%d|gincr=%d|head=%.2f|dir=%d|sy=%d|sud=%d|sefix=%d|notes=%d\n",
 					ch.title.c_str(), ch.subtitle.c_str(), s.genre_name.c_str(), ch.bpm, ch.level, ch.scroll_mode, (int)ch.tempo.size(), (int)ch.jpos.size(),
 					(int)ch.lyrics.size(), ch.hidden_branch, ch.gauge_incr, ch.headscroll, ndir, ny, nsud, nfix, (int)ch.notes.size());
+				{	// 読み取り結果の要約(直す前後の比較用)。hash が違えば何かが変わっている
+					double ht = 0, hs = 0; long hse = 0, hb = 0, hsp = 0; double hbar = 0, hbr = 0;
+					for (size_t k = 0; k < ch.notes.size(); k++) {
+						const Note& n = ch.notes[k];
+						ht += n.time * (n.type + 1) * (n.branch + 1) + n.end_time * 0.37; hs += n.speed * (n.type + 1); hsp += (long)(n.speed_y * 10);
+						hse = (hse * 31 + n.senote) % 1000003; hb = (hb * 31 + n.balloon_need) % 1000003;
+					}
+					for (size_t k = 0; k < ch.bars.size(); k++) hbar += ch.bars[k].time * (ch.bars[k].branch + 1) * (ch.bars[k].visible ? 2 : 1);
+					for (size_t k = 0; k < ch.branches.size(); k++) hbr += ch.branches[k].judge_time;
+					fprintf(fp, "  H|t=%.2f|sp=%.0f|sy=%ld|se=%ld|bal=%ld|bar=%.2f|jt=%.3f|si=%d|sd=%d|life=%d\n", ht, hs, hsp, hse, hb, hbar, hbr, ch.scoreinit, ch.scorediff, ch.life);
+				}
+				if (s.dir.find("cmp") != std::string::npos) {	// 小さい確認用の譜面は全部出す
+					for (size_t k = 0; k < ch.notes.size(); k++) {
+						const Note& n = ch.notes[k];
+						fprintf(fp, "    C t=%.3f ty=%d br=%d end=%.3f bal=%d sp=%.1f se=%d border=%.3f ap=%.2f mv=%.2f\n", n.time, n.type, n.branch, n.end_time, n.balloon_need, n.speed, n.senote, n.border, n.appear, n.move);
+					}
+					for (size_t k = 0; k < ch.bars.size(); k++) fprintf(fp, "    B t=%.3f br=%d vis=%d\n", ch.bars[k].time, ch.bars[k].branch, ch.bars[k].visible);
+					for (size_t k = 0; k < ch.branches.size(); k++) fprintf(fp, "    P judge=%.3f start=%.3f cond=%d\n", ch.branches[k].judge_time, ch.branches[k].start_time, ch.branches[k].condition);
+				}
 				for (size_t k = 0; k < ch.dan.size(); k++)
 					fprintf(fp, "    D %s|%s|%s|%s|%d,%d|curtain=%.3f start=%.3f\n", ch.dan[k].title.c_str(), ch.dan[k].subtitle.c_str(), ch.dan[k].genre.c_str(),
 						ch.dan[k].wave.c_str(), ch.dan[k].scoreinit, ch.dan[k].scorediff, ch.dan[k].curtain_time, ch.dan[k].start_time);

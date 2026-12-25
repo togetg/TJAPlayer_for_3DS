@@ -14,7 +14,8 @@
 #endif
 
 #define TJA_ROOT_DIR   "sdmc:/tjafiles"
-#define SETTING_FILE   "sdmc:/TJAPlayerfor3ds_setting.json"
+#define SETTING_FILE   TJA_ROOT_DIR "/TJAPlayerfor3ds2_setting.json"	// 設定とキャッシュは曲フォルダの中(無ければ起動時に作る)
+#define CACHE_FILE     TJA_ROOT_DIR "/TJAPlayerfor3ds2_cache.txt"
 #define GENRE_FILE     "genre.json"
 
 #define TOP_WIDTH      400
@@ -114,20 +115,23 @@ enum SPRITE_KND {
 	SPRITE_SOUL_FIRE0 = SPRITE_GAUGE_RAINBOW0 + 8,	// 魂マークの炎(3コマ)
 	SPRITE_EMBLEM_DAN = SPRITE_SOUL_FIRE0 + 3, SPRITE_EMBLEM_TOWER,
 	SPRITE_KADON_ANIM,	// 段位道場・タワーのエンブレム(文字は画面で重ねる)
-	// ふうせん音符(流れてくる時): 顔(口を閉じる/開ける/興奮)とゴムの部分。太鼓の素材から tools/taiko_ext/mkballoon.py で作る
+	// ふうせん音符(流れてくる時): 顔(口を閉じる/開ける/興奮)とゴムの部分
 	SPRITE_BALLOON_FACE, SPRITE_BALLOON_FACE_ANIM, SPRITE_BALLOON_FACE_EX, SPRITE_BALLOON_BODY,
 	SPRITE_ADDSCORE_0, SPRITE_ADDSCORE_1, SPRITE_ADDSCORE_2, SPRITE_ADDSCORE_3, SPRITE_ADDSCORE_4,
 	SPRITE_ADDSCORE_5, SPRITE_ADDSCORE_6, SPRITE_ADDSCORE_7, SPRITE_ADDSCORE_8, SPRITE_ADDSCORE_9,
 	SPRITE_JUDGE_FACE_PERFECT, SPRITE_JUDGE_FACE_NICE,	// 叩いた時に判定枠に出る顔(良: 黄色、可: 白)。小さい音符
 	SPRITE_JUDGE_FACE_BIG_PERFECT, SPRITE_JUDGE_FACE_BIG_NICE,	// 大きい音符
-	// 曲の終わりの演出(tools/taiko_ext/mkendfx.py)
-	SPRITE_ENDFX_CLEAR, SPRITE_ENDFX_CLEAR_WHITE, SPRITE_ENDFX_FC, SPRITE_ENDFX_FC_WHITE, SPRITE_ENDFX_FAIL,
-	SPRITE_ENDFX_GLOW, SPRITE_ENDFX_STAR, SPRITE_ENDFX_CONFETTI0,	// 紙吹雪は5色
-	SPRITE_ENDFX_CHAR0 = SPRITE_ENDFX_CONFETTI0 + 5,	// 「ク」「リ」「ア」「成」「功」(一文字ずつ出す時)
-	SPRITES_NUMBER = SPRITE_ENDFX_CHAR0 + 5,
+	SPRITE_UI_STAR,	// 難易度の★(半径 5.4 ドット。ふちをなめらかにした白い星を、色を付けて描く)
+	SPRITE_COUNT_1,	// 再開のカウントダウンの数字 1〜3(tools/effects/mkcount.py で作る。影つき)
+	SPRITE_COUNT_2, SPRITE_COUNT_3,
+	SPRITE_UI_HEART, SPRITE_UI_HEART_L,	// お気に入りのハート(白。色を付けて描く。tools/effects/mkheart.py)
+	SPRITES_NUMBER,
+	// 本体には絵が無く、ノーツのスキンにある時だけ使うもの(導火線連打。無ければプログラムで描く)
+	SPRITE_FUSE = SPRITES_NUMBER, SPRITE_FUSE_ANIM, SPRITE_FUSE_INT, SPRITE_FUSE_END,
+	SPRITES_ALL,
 };
 
-extern C2D_Sprite g_sprites[SPRITES_NUMBER];
+extern C2D_Sprite g_sprites[SPRITES_ALL];
 
 // 経過時間(秒)。システムティック基準
 static inline double sys_time() {

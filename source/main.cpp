@@ -1,14 +1,21 @@
 #include "common.h"
 #include "draw.h"
 #include "audio.h"
+#include "tone.h"
+#include "noteskin.h"
+#include "bgskin.h"
+#include "donchan.h"
+#include "dancer.h"
 #include "option.h"
 #include "select.h"
 #include "snake.h"
 #include "score.h"
 #include "game.h"
 #include "ui.h"
+#include <algorithm>
+#include <sys/stat.h>
 
-C2D_Sprite g_sprites[SPRITES_NUMBER];
+C2D_Sprite g_sprites[SPRITES_ALL];
 static C2D_SpriteSheet g_sheet = NULL;
 static C3D_RenderTarget* g_top = NULL;
 static C3D_RenderTarget* g_bottom = NULL;
@@ -20,6 +27,7 @@ enum SCENE {
 	SCENE_RESULT,
 	SCENE_LOADING,		// 選曲後、演奏画面に切り替えてから裏で読み込む
 	SCENE_SNAKE,		// 隠しミニゲーム(選曲画面でコナミコマンド)
+	SCENE_CALIB,		// オフセット調整
 };
 
 #define BG_COLOR 0x424242
@@ -81,6 +89,9 @@ static void frame_bottom() {
 static void frame_end() {
 	C3D_FrameEnd(0);
 }
+#ifdef TJA_FUZZ
+void fuzz_frame(int k) { if (k == 0) frame_begin(); else if (k == 1) frame_bottom(); else frame_end(); }
+#endif
 
 // 走査中の進捗表示(1フレーム分描く)
 static void draw_loading(int songs) {
@@ -92,7 +103,7 @@ static void draw_loading(int songs) {
 	float cx = TOP_WIDTH / 2, cy = 78;
 	draw_circle(cx, cy, 30, 0xFFFFFF, 0.95f);
 	draw_circle(cx, cy, 23, UI_ACCENT);
-	draw_text(cx, 120, 0.75f, UI_TEXT, "TJAPlayer for 3DS 2", ALIGN_CENTER);
+	ui_app_name(cx, 120, 0.75f, ALIGN_CENTER);
 	char buf[64];
 	snprintf(buf, sizeof(buf), "ver%s", VERSION);
 	draw_text(cx, 146, 0.42f, UI_TEXT_SUB, buf, ALIGN_CENTER);
@@ -110,48 +121,6 @@ static void draw_loading(int songs) {
 	frame_bottom();
 	ui_background(BOTTOM_WIDTH, BOTTOM_HEIGHT);
 	frame_end();
-}
-
-// ---- 曲の走査は別スレッドで行い、その間メインスレッドはローディング画面を毎フレーム描く
-static volatile int g_scan_songs = 0;
-static volatile bool g_scan_quit = false;
-static volatile bool g_scan_done = false;
-
-static bool scan_progress(int songs) {
-	g_scan_songs = songs;
-	return !g_scan_quit;
-}
-
-static void scan_thread(void*) {
-	select_scan(scan_progress);
-	g_scan_done = true;
-}
-
-// 戻り値: false = 走査中にアプリの終了を求められた
-static bool scan_songs_with_loading() {
-
-	g_scan_songs = 0;
-	g_scan_quit = false;
-	g_scan_done = false;
-	s32 prio = 0x30;
-	svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
-	Thread th = threadCreate(scan_thread, NULL, 256 * 1024, prio + 1 < 0x3F ? prio + 1 : 0x3F, -2, false);
-	if (th == NULL) {		// スレッドが作れなければその場で走査する
-		select_scan(NULL);
-		return true;
-	}
-	bool ok = true;
-	while (!g_scan_done) {
-		if (!aptMainLoop()) {
-			g_scan_quit = true;
-			ok = false;
-			break;
-		}
-		draw_loading(g_scan_songs);
-	}
-	threadJoin(th, U64_MAX);
-	threadFree(th);
-	return ok;
 }
 
 // 下画面のカード型ウィンドウの土台
@@ -203,13 +172,18 @@ static int pause_window(const touchPosition& tp, u32 kDown) {
 }
 
 static bool g_input_block = false;	// キーボードを閉じた直後の入力を無視する
+static bool g_kb_announced = false;	// キーボードを開く前の案内を 1 フレーム出した
 
 // ポーズ解除のカウントダウン(3,2,1 のあと再開)。-1 = カウントダウンしていない
 #define RESUME_COUNT 3
 static double g_resume_t = -1;
 static int g_resume_shown = 0;	// 音を鳴らした数字
 
-static void resume_countdown_start() { g_resume_t = sys_time(); g_resume_shown = 0; }
+static void resume_countdown_start() {
+	if (!g_opt.resume_count) { g_resume_t = -1; game_set_paused(false); return; }	// カウントなしの設定なら、すぐ再開
+	g_resume_t = sys_time();
+	g_resume_shown = 0;
+}
 static bool resume_counting() { return g_resume_t >= 0; }
 
 // 上画面の中央に残り秒数を出す。終わったら true
@@ -226,13 +200,9 @@ static bool resume_countdown_update() {
 	}
 	float f = (float)(e - (int)e);					// 数字ごとの経過(0..1)
 	float size = 2.2f + (f < 0.15f ? 0.5f * (1.0f - f / 0.15f) : 0.0f);	// 出た瞬間だけ少し大きく
-	char buf[12];
-	snprintf(buf, sizeof(buf), "%d", n);
 	draw_circle(TOP_WIDTH / 2, TOP_HEIGHT / 2, 46, 0x000000, 0.55f);
-	float w, h;
-	text_size(buf, size, &w, &h);
-	draw_text(TOP_WIDTH / 2 + 2, TOP_HEIGHT / 2 - h / 2 + 2, size, 0x000000, buf, ALIGN_CENTER);
-	draw_text(TOP_WIDTH / 2, TOP_HEIGHT / 2 - h / 2, size, UI_TEXT, buf, ALIGN_CENTER);
+	// 数字は表示する大きさで描いた絵(文字を広げるとぼやけるため)。出た瞬間だけ少し大きく
+	if (n >= 1 && n <= 3) draw_sprite_ex(SPRITE_COUNT_1 + n - 1, TOP_WIDTH / 2, TOP_HEIGHT / 2, size / 2.2f);
 	return false;
 }
 
@@ -244,7 +214,8 @@ static int g_touch_count = 0, g_prev_tx = 0, g_prev_ty = 0;
 #define DRUM_CY 130
 #define DRUM_R  104
 #define FX_NUM 8
-#define FX_LIFE 0.25
+#define FX_LIFE 0.25		// 叩いた所の波紋
+#define FLASH_LIFE 0.45		// ドンで太鼓の面、カツで面の外側が光る時間
 #define BOUNCE_TIME 0.12
 #define BOUNCE_PX 5.0
 struct TouchFx { float x, y; bool don; double t; };
@@ -270,6 +241,40 @@ static void touch_fx_clear() {
 	g_bounce_t = -1;
 }
 
+// 下画面の、太鼓の面(円)の外側すべてを塗る。円の周りと画面の縁を結ぶ四角形を並べる
+// (画面の四隅の向きも区切りに入れるので、隅まで隙間なく塗れる)
+static void fill_outside_circle(float cx, float cy, float r, int color, float alpha) {
+	const int N = 64;
+	float ang[N + 4];
+	int n = 0;
+	for (int i = 0; i < N; i++) ang[n++] = (float)(i * 2 * M_PI / N);
+	const float CX[4] = { 0, (float)BOTTOM_WIDTH, (float)BOTTOM_WIDTH, 0 }, CY[4] = { 0, 0, (float)BOTTOM_HEIGHT, (float)BOTTOM_HEIGHT };
+	for (int i = 0; i < 4; i++) {
+		float a = atan2f(CY[i] - cy, CX[i] - cx);
+		if (a < 0) a += (float)(2 * M_PI);
+		ang[n++] = a;
+	}
+	std::sort(ang, ang + n);
+	u32 c = color_rgb(color, alpha);
+	auto edge = [&](float a, float* x, float* y) {	// 中心から a の向きに進んで画面の縁に当たる所
+		float dx = cosf(a), dy = sinf(a), t = 1e9f;
+		if (dx > 1e-6f) t = std::min(t, (BOTTOM_WIDTH - cx) / dx);
+		if (dx < -1e-6f) t = std::min(t, -cx / dx);
+		if (dy > 1e-6f) t = std::min(t, (BOTTOM_HEIGHT - cy) / dy);
+		if (dy < -1e-6f) t = std::min(t, -cy / dy);
+		*x = cx + dx * t; *y = cy + dy * t;
+	};
+	for (int i = 0; i < n; i++) {
+		float a0 = ang[i], a1 = i + 1 < n ? ang[i + 1] : ang[0] + (float)(2 * M_PI);
+		float c0x = cx + cosf(a0) * r, c0y = cy + sinf(a0) * r, c1x = cx + cosf(a1) * r, c1y = cy + sinf(a1) * r;
+		float b0x, b0y, b1x, b1y;
+		edge(a0, &b0x, &b0y);
+		edge(a1, &b1x, &b1y);
+		C2D_DrawTriangle(c0x, c0y, c, c1x, c1y, c, b1x, b1y, c, 0);
+		C2D_DrawTriangle(c0x, c0y, c, b1x, b1y, c, b0x, b0y, c, 0);
+	}
+}
+
 // 太鼓と、その上のエフェクトを描く
 static void draw_drum() {
 
@@ -279,18 +284,24 @@ static void draw_drum() {
 		double t = now - g_bounce_t;
 		if (t < BOUNCE_TIME) off = (float)(BOUNCE_PX * sin(M_PI * t / BOUNCE_TIME));	// 沈んで戻る
 	}
-	ui_background(BOTTOM_WIDTH, BOTTOM_HEIGHT);	// 上画面(演奏画面のいつもの背景)と同じ色
+	if (!bgskin_draw_bottom()) ui_background(BOTTOM_WIDTH, BOTTOM_HEIGHT);	// 背景のスキンか、上画面(演奏画面のいつもの背景)と同じ色
 	draw_sprite(SPRITE_BOTTOM, BOTTOM_WIDTH / 2, BOTTOM_HEIGHT / 2 + off);
 
 	for (int i = 0; i < FX_NUM; i++) {
 		TouchFx& f = g_fx[i];
 		if (f.t <= 0) continue;
 		double t = now - f.t;
-		if (t >= FX_LIFE || t < 0) { f.t = -1; continue; }
+		if (t >= FLASH_LIFE || t < 0) { f.t = -1; continue; }
+		int col = f.don ? 0xFF5A3C : 0x3CC8FF;
+		{	// ドンは太鼓の面全体、カツは面の外側すべてが光る
+			float fa = 1.0f - (float)(t / FLASH_LIFE);
+			// ドンは明るい太鼓の面に重ねるので、薄い所が見えにくく短く感じる。消え方をゆるやかにして、カツ(暗い背景)と同じくらいに見せる
+			if (f.don) draw_circle(DRUM_CX, DRUM_CY + off, DRUM_R, col, 0.40f * fa * sqrtf(fa));
+			else fill_outside_circle(DRUM_CX, DRUM_CY + off, DRUM_R, col, 0.35f * fa * fa);
+		}
+		if (t >= FX_LIFE) continue;
 		float k = (float)(t / FX_LIFE);		// 0 → 1
 		float a = 1.0f - k;
-		int col = f.don ? 0xFF5A3C : 0x3CC8FF;
-		if (f.don) draw_circle(DRUM_CX, DRUM_CY + off, DRUM_R, col, 0.35f * a * a);	// 面全体が光る
 		// 叩いた所から広がる波紋(点の輪)と、中心の光
 		float r = 10 + 38 * k;
 		for (int j = 0; j < 14; j++) {
@@ -341,6 +352,99 @@ static void draw_fps() {
 	draw_text(TOP_WIDTH - 2, 0, 0.45f, 0x00FF00, buf, ALIGN_RIGHT);
 }
 
+// ---------------------------------------------------------------- オフセット調整(OpenTaiko と同じく、0.5 秒ごとの音に合わせて叩いたずれの中央値)
+#define CAL_IV     0.5		// 音の間隔(秒)
+#define CAL_SPEED  300.0f	// 音符の流れる速さ(px/秒)
+static double g_cal_t0;
+static int g_cal_tick;					// 鳴らした音の数
+static double g_cal_play[2];			// 直前の2回の音を鳴らした時刻(g_cal_t0 から)
+static std::vector<int> g_cal_ms;		// 叩いたずれ(ms。+ は遅い)
+static int g_cal_last;
+
+static void calib_start() {
+	g_cal_t0 = sys_time() + 1.0;	// 1 秒後から鳴らす
+	g_cal_tick = 0;
+	g_cal_play[0] = g_cal_play[1] = -100;
+	g_cal_ms.clear();
+	g_cal_last = 0;
+}
+
+static int calib_median() {
+	if (g_cal_ms.empty()) return 0;
+	std::vector<int> v = g_cal_ms;
+	std::sort(v.begin(), v.end());
+	return v[v.size() / 2];
+}
+
+// 戻り値: 0 = 続ける 1 = 保存して戻る 2 = 保存せずに戻る
+static int calib_update(const touchPosition& tp, u32 kDown, u32 kHeld) {
+
+	double now = sys_time() - g_cal_t0;
+	// 音を鳴らす(鳴らした実際の時刻を覚えて、それとのずれを測る)
+	while (now >= g_cal_tick * CAL_IV) {
+		se_play(SOUND_KATSU);
+		g_cal_play[0] = g_cal_play[1];
+		g_cal_play[1] = now;
+		g_cal_tick++;
+	}
+
+	// ---- 上画面
+	ui_background(TOP_WIDTH, TOP_HEIGHT);
+	ui_header(TOP_WIDTH, tr(TEXT_CALIB), NULL);
+	draw_rect(0, 86, TOP_WIDTH, 46, 0x30324A);
+	draw_rect(0, 86, TOP_WIDTH, 1, 0x8088B0);
+	draw_rect(0, 131, TOP_WIDTH, 1, 0x8088B0);
+	draw_sprite(SPRITE_JUDGE_CIRCLE, NOTES_JUDGE_X, NOTES_Y);
+	for (int k = g_cal_tick - 1; k < g_cal_tick + 4; k++) {	// 音の時刻に判定枠に来る音符
+		if (k < 0) continue;
+		float x = (float)(NOTES_JUDGE_X + (k * CAL_IV - now) * CAL_SPEED);
+		if (x < -20 || x > TOP_WIDTH + 20) continue;
+		draw_rect(x, 86, 1, 46, 0xFFFFFF, 0.6f);
+		draw_sprite(SPRITE_DON, x, NOTES_Y);
+	}
+	draw_text(TOP_WIDTH / 2, 150, 0.5f, UI_TEXT, tr(TEXT_CALIB_HINT), ALIGN_CENTER);
+	char buf[96];
+	int med = calib_median();
+	snprintf(buf, sizeof(buf), tr(TEXT_CALIB_RESULT), med, (int)g_cal_ms.size());
+	draw_text(TOP_WIDTH / 2, 174, 0.6f, UI_ACCENT, buf, ALIGN_CENTER);
+	if (!g_cal_ms.empty()) {
+		snprintf(buf, sizeof(buf), "last %+d ms   offset %+.3f → %+.3f", g_cal_last, g_opt.offset, -med / 1000.0);
+		draw_text(TOP_WIDTH / 2, 200, 0.42f, UI_TEXT_SUB, buf, ALIGN_CENTER);
+	}
+	if (g_opt.disp_fps) draw_fps();
+
+	// ---- 下画面(太鼓をタッチ・ボタンで叩く)
+	frame_bottom();
+	draw_drum();
+	const float bw = 80, bh = 28;
+	bool back = ui_button(6, 6, bw, bh, tr(TEXT_HINT_BACK), false, tp, kDown, 0.45f);
+	bool save = ui_button(BOTTOM_WIDTH - 6 - bw, 6, bw, bh, tr(TEXT_CALIB_SAVE), true, tp, g_cal_ms.empty() ? 0 : kDown, 0.45f);
+	if (back) return 2;
+	if (save) return 1;
+	if (kDown & KEY_SELECT) return 2;
+	if ((kDown & KEY_START) && !g_cal_ms.empty()) return 1;
+
+	int don = 0, katsu = 0;
+	for (int i = 0; i < KEYMAP_NUM; i++)
+		if (kDown & KEYMAP_MASK[i]) { if (g_opt.keymap[i] == KEYMAP_DON) don++; else if (g_opt.keymap[i] == KEYMAP_KATSU) katsu++; }
+	if (don > 0 || katsu > 0) drum_bounce();
+	bool on_button = (kDown & KEY_TOUCH) && tp.py < 6 + bh + 4 && (tp.px < 6 + bw + 4 || tp.px > BOTTOM_WIDTH - 10 - bw);
+	if (!on_button) touch_drum(tp, kDown, kHeld, &don, &katsu);
+	if (don > 0) se_play(SOUND_DON);
+	if (katsu > 0) se_play(SOUND_KATSU);
+	if (don + katsu > 0 && g_cal_tick > 0) {
+		// 近い方の音とのずれ(前後 0.25 秒の範囲)
+		double d = now - g_cal_play[1];
+		if (d > CAL_IV / 2) d -= CAL_IV;
+		int ms = (int)floor(d * 1000 + 0.5);
+		if (ms > -250 && ms < 250) {
+			g_cal_ms.push_back(ms);
+			g_cal_last = ms;
+		}
+	}
+	return 0;
+}
+
 int main() {
 
 	romfsInit();
@@ -369,6 +473,7 @@ int main() {
 	}
 
 	cfguInit();		// 本体の言語(初めての起動)と、中国語・韓国語の文字の読み込みに使う
+	mkdir(TJA_ROOT_DIR, 0777);	// 設定・キャッシュ・曲を置くフォルダ(すでにあれば何もしない)
 	option_load();
 	draw_loading(0);
 
@@ -379,13 +484,9 @@ int main() {
 		FILE* bl = fopen("sdmc:/tja_bench.log", "w");
 		if (bl) {
 			const char* fs[][2] = {
-				{ "sdmc:/tjafiles/[27]10がしゃどくろ/がしゃどくろ.ogg", "sdmc:/seek_ogg.raw" },
-				{ "sdmc:/tjafiles/ZZfmt_MP3/song.mp3", "sdmc:/seek_mp3.raw" },
-				{ "sdmc:/tjafiles/ZZfmt_MP3ID3/song.mp3", "sdmc:/seek_mp3id3.raw" },
-				{ "sdmc:/tjafiles/ZZfmt_WAV16/song.wav", "sdmc:/seek_wav16.raw" },
-				{ "sdmc:/tjafiles/ZZfmt_WAVADPCM/song.wav", "sdmc:/seek_adpcm.raw" },
-				{ "sdmc:/tjafiles/ZZfmt_AIFF/song.aiff", "sdmc:/seek_aiff.raw" },
-				{ "sdmc:/tjafiles/ZZfmt_FLAC/song.flac", "sdmc:/seek_flac.raw" },
+				{ "sdmc:/mp3seek/cbr.mp3", "sdmc:/mp3seek/cbr.raw" },
+				{ "sdmc:/mp3seek/vbr.mp3", "sdmc:/mp3seek/vbr.raw" },
+				{ "sdmc:/mp3seek/notag.mp3", "sdmc:/mp3seek/notag.raw" },
 			};
 			for (auto& f : fs) { audio_bench(f[0], f[1], bl, 60.0); fflush(bl); }
 			fprintf(bl, "END\n");
@@ -408,11 +509,21 @@ int main() {
 		return 0;
 	}
 #endif
-	bool dsp_ok = audio_init();
+	tone_list();
+	tone_apply(true);	// 音は audio_init で読む
+	note_list();
+	note_apply(true);
+	bgskin_list();	// 背景を読むのは演奏の前
+	bool dsp_ok = audio_init(g_opt.exse);
+	donchan_list_skins();	// キャラクター・踊り子のスキンの一覧(読むのは演奏の前)
+	dancer_list_skins();
 #ifdef TJA_PLAYTEST
 	// 開発用: make PLAYTEST=1 PLAYTEST_ROOT=sdmc:/... でビルドすると、そのフォルダの全譜面(鬼)をオートで
 	// PLAYTEST_SEC 秒ずつ演奏し、フレーム時間と空きメモリを sdmc:/tja_playtest.log に書いて終了する
 	{
+#ifdef TJA_PRTEST
+#define PLAYTEST_SEC 0		// れんしゅうの小節移動の確認だけ(読み込みの中で行う)
+#endif
 #ifndef PLAYTEST_SEC
 #define PLAYTEST_SEC 20
 #endif
@@ -459,11 +570,17 @@ int main() {
 		return 0;
 	}
 #endif
+#ifdef TJA_FUZZ
+	{ void run_fuzz(); run_fuzz(); while (aptMainLoop()) svcSleepThread(100 * 1000 * 1000LL); }
+#endif
 	// 2回目からはキャッシュですぐ選曲画面を出し、曲の追加・変更の確認は裏で行う
+	// キャッシュが無い時(初めての起動・曲フォルダの変更)も読み込みを待たずに選曲画面を出し、見つかった曲から順に出す
 	bool scan_ok = true;
-	if (select_load_cache()) select_bg_verify_start();
-	else scan_ok = scan_songs_with_loading();
-	select_restore(g_opt.last_song);
+	if (select_load_cache()) {
+		select_bg_verify_start();
+		select_restore(g_opt.last_song);
+	}
+	else select_bg_start_initial(g_opt.last_song);
 	score_start_loader();
 
 	int scene = SCENE_SELECT;
@@ -475,6 +592,7 @@ int main() {
 	}
 	int song_id = 0, course = COURSE_ONI;
 	bool exit_request = !scan_ok;
+	double exit_t = -1;		// START で終了した時刻
 
 	while (aptMainLoop() && !exit_request) {
 
@@ -513,20 +631,39 @@ int main() {
 			g_resume_t = -1;	// カウントダウン中ならポーズ画面に戻す
 		}
 
-		if (scene == SCENE_SELECT) {	// キーボードは描画フレームの外で開く
+		// キーボードは描画フレームの外で開く。開くまで数秒かかることがあるので、先に 1 フレーム「開いています」を出し、
+		// 裏の曲リストの確認(SD の読み込み)を止めてから開く
+		bool kb_notice = false;
+		if (scene == SCENE_SELECT && (select_search_pending() || option_input_pending())) {
+			if (!g_kb_announced) {
+				g_kb_announced = true;
+				kb_notice = true;
+				select_bg_hold(true);
+				select_preview_stop();
+			}
+			else {
+				for (int i = 0; i < 150 && !select_bg_idle(); i++) svcSleepThread(10 * 1000 * 1000LL);	// 最大 1.5 秒
+			}
+		}
+		if (scene == SCENE_SELECT && !kb_notice) {
 			bool kb = select_handle_search();
 			kb = option_handle_input() || kb;
 			if (kb) {
 				g_input_block = true;
 				kDown = kHeld = kRepeat = 0;
 			}
+			if (g_kb_announced) {
+				g_kb_announced = false;
+				select_bg_hold(false);
+			}
 		}
+		if (kb_notice) kDown = kHeld = kRepeat = 0;
 
 		frame_begin();
 
 		// 曲リストの裏の確認は、読み込み・演奏・結果の画面では止める(演奏が重くならないように)
 		{	// 成績の読み込みも同じく止める
-			bool playing = scene == SCENE_LOADING || scene == SCENE_GAME || scene == SCENE_RESULT;
+			bool playing = scene == SCENE_LOADING || scene == SCENE_GAME || scene == SCENE_RESULT || scene == SCENE_CALIB;
 			select_bg_pause(playing);
 			score_loader_pause(playing);
 		}
@@ -535,7 +672,7 @@ int main() {
 
 		case SCENE_WARNING: {
 			ui_background(TOP_WIDTH, TOP_HEIGHT);
-			ui_header(TOP_WIDTH, "TJAPlayer for 3DS 2", NULL);
+			ui_header(TOP_WIDTH, NULL, NULL);
 			frame_bottom();
 			if (message_window(tr(warning_text), tp, kDown, warning_detail)) scene = SCENE_SELECT;
 			break;
@@ -550,18 +687,46 @@ int main() {
 				kDown = kRepeat = 0;
 			}
 			int r = select_update(kDown, kRepeat, &song_id, &course);
+			if (r == SELRESULT_EXIT) {	// 終了する時の画面(後片付けが終わるまで出ている)
+				ui_background(TOP_WIDTH, TOP_HEIGHT);
+				draw_text(TOP_WIDTH / 2, 96, 0.85f, UI_TEXT, "Thank you for Playing!", ALIGN_CENTER);
+				ui_app_name(TOP_WIDTH / 2, 134, 0.45f, ALIGN_CENTER);
+				exit_t = sys_time();
+				frame_bottom();
+				ui_background(BOTTOM_WIDTH, BOTTOM_HEIGHT);
+				exit_request = true;
+				break;
+			}
 			if (g_opt.disp_fps) draw_fps();
+			if (kb_notice) {	// キーボードを開くまでの案内(キーボードが出るまでこの画面のまま)
+				draw_rect(0, 0, TOP_WIDTH, TOP_HEIGHT, 0x000000, 0.35f);
+				draw_round_rect(TOP_WIDTH / 2 - 130, TOP_HEIGHT / 2 - 22, 260, 44, 12, UI_PANEL_HI);
+				draw_text_fit(TOP_WIDTH / 2, TOP_HEIGHT / 2 - 9, 0.55f, UI_TEXT, tr(TEXT_KB_OPENING), 240, ALIGN_CENTER);
+			}
 			frame_bottom();
 			option_draw(tp, kDown);
-			if (r == SELRESULT_EXIT) exit_request = true;
-			else if (r == SELRESULT_START) {
+			if (option_calib_requested()) {
+				select_preview_stop();
+				calib_start();
+				touch_fx_clear();
+				scene = SCENE_CALIB;
+				break;
+			}
+			if (r == SELRESULT_START) {
 				// 先に演奏画面へ切り替え、曲を止める・設定の保存・譜面と音源の読み込みは裏で行う(画面を止めない)
 				g_opt.last_song = select_current_key();
 				select_reset_course_mode();
-				game_load_begin(g_songs[song_id], course);
+				game_load_begin(select_fresh_song(g_songs[song_id]), course);
 				touch_fx_clear();
 				scene = SCENE_LOADING;
 			}
+			break;
+		}
+
+		case SCENE_CALIB: {
+			int r = calib_update(tp, kDown, kHeld);
+			if (r == 1) g_opt.offset = -calib_median() / 1000.0;	// 遅れて叩くなら、音符を遅らせる(OpenTaiko と同じ向き)
+			if (r != 0) { touch_fx_clear(); scene = SCENE_SELECT; }
 			break;
 		}
 
@@ -626,7 +791,8 @@ int main() {
 				if (kDown & (KEY_START | KEY_SELECT)) g_resume_t = -1;
 				kDown = 0;
 			}
-			else if (kDown & (KEY_START | KEY_SELECT)) {
+			else if ((kDown & KEY_START) || (!game_is_practice() && (kDown & KEY_SELECT))) {	// れんしゅうの SELECT は前のしおり
+				game_practice_prepare_resume();
 				resume_countdown_start();
 				kDown = 0;
 			}
@@ -639,8 +805,8 @@ int main() {
 			draw_drum();
 
 			if (game_is_paused() && !resume_counting()) {
-				int p = pause_window(tp, kDown);
-				if (p == 0) resume_countdown_start();
+				int p = game_is_practice() ? game_practice_window(tp, kDown, kRepeat) : pause_window(tp, kDown);
+				if (p == 0) { game_practice_prepare_resume(); resume_countdown_start(); }
 				else if (p == 1) {
 					game_restart();
 					touch_fx_clear();
@@ -658,8 +824,9 @@ int main() {
 				GameResult gr;
 				game_get_result(&gr);
 				bool rec = false;
-				if (!g_opt.autoplay) rec = score_record(song_id, course, gr);
-				game_set_result_info(score_crown_of(gr), rec, !g_opt.autoplay);
+				bool save = !g_opt.autoplay && !game_is_practice();	// れんしゅうは記録しない(曲のはやさを変えた時は記録する)
+				if (save) rec = score_record(song_id, course, gr);
+				game_set_result_info(score_crown_of(gr), rec, save);
 			}
 			break;
 		}
@@ -667,7 +834,7 @@ int main() {
 		case SCENE_RESULT: {
 			game_draw_result();
 			frame_bottom();
-			ui_background(BOTTOM_WIDTH, BOTTOM_HEIGHT);	// 演奏中と同じ背景
+			if (!bgskin_draw_bottom()) ui_background(BOTTOM_WIDTH, BOTTOM_HEIGHT);	// 演奏中と同じ背景
 			draw_sprite(SPRITE_BOTTOM, BOTTOM_WIDTH / 2, BOTTOM_HEIGHT / 2);
 			if (kDown & (KEY_START | KEY_A)) {
 				game_unload();
@@ -690,9 +857,10 @@ int main() {
 	select_preview_stop();
 	score_stop_loader();
 	game_unload();
-	if (scan_ok) g_opt.last_song = select_current_key();	// 終了時に選んでいた曲を保存
+	if (scan_ok) g_opt.last_song = select_pending_key().empty() ? select_current_key() : select_pending_key();	// 前回の曲がまだ見つかっていなければ、そのまま残す	// 終了時に選んでいた曲を保存
 	option_save_if_changed();
 	audio_exit();
+	while (exit_t >= 0 && sys_time() - exit_t < 0.8) svcSleepThread(10 * 1000 * 1000LL);	// 終了の画面が読めるように
 	aptUnhook(&g_apt_cookie);
 	draw_exit();
 	C2D_SpriteSheetFree(g_sheet);

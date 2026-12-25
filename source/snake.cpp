@@ -83,10 +83,16 @@ static void step() {
 	int nx = g_sx[0] + DX[g_dir], ny = g_sy[0] + DY[g_dir];
 	bool eat = nx == g_egg_x && ny == g_egg_y;
 	// 壁と自分の体。しっぽは同じ時に動くので、食べない時はしっぽのマスへ進んでよい
-	bool hit = nx < 0 || nx >= SN_COLS || ny < 0 || ny >= SN_ROWS;
+	bool wall = nx < 0 || nx >= SN_COLS || ny < 0 || ny >= SN_ROWS;
+	bool body = false;
 	int check = eat ? g_len : g_len - 1;
-	for (int i = 0; i < check && !hit; i++) if (g_sx[i] == nx && g_sy[i] == ny) hit = true;
-	if (hit) {
+	for (int i = 0; i < check && !wall && !body; i++) if (g_sx[i] == nx && g_sy[i] == ny) body = true;
+	if (wall || body) {
+		// 体に当たった時は、頭が体の上に乗った所まで進めてから止める(どこに当たったかわかるように)
+		if (body) {
+			for (int i = g_len - 1; i > 0; i--) { g_sx[i] = g_sx[i - 1]; g_sy[i] = g_sy[i - 1]; }
+			g_sx[0] = nx; g_sy[0] = ny;
+		}
 		g_state = SN_OVER;
 		g_over_t = sys_time();
 		if (g_score > g_hi) g_hi = g_score;
@@ -159,6 +165,11 @@ bool snake_update(u32 kDown, u32 kHeld, const touchPosition& tp) {
 				if (dist < bd) { bd = dist; best = d; }
 			}
 			if (best >= 0 && best != g_dir) push_dir(best);
+#ifdef TJA_SNAKEBODY
+			// 開発用: 体が 6 以上になったら、右回りに3回曲がって自分の体に当てる
+			static int turns = 0;
+			if (g_len >= 6 && turns < 3) { g_dir_qn = 0; push_dir((g_dir + 1) % 4); turns++; }
+#endif
 		}
 #endif
 		if (now >= g_next_t) {

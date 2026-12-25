@@ -6,6 +6,7 @@
 static float g_text_depth = 0.0f;
 void draw_set_text_on_top(bool on) { g_text_depth = on ? 0.5f : 0.0f; }
 #include <math.h>
+#include <algorithm>
 
 #define TEXT_BUF_GLYPHS 8192
 #define TEXT_MAX_BYTES 400		// 1回に描く文字列の上限(バイト)
@@ -147,7 +148,7 @@ void draw_text(float x, float y, float size, int color, const char* text, int al
 }
 
 // 重ねて使える(内側は外側との重なりだけ)。画面の座標で持つ
-struct ClipRect { float x0, y0, x1, y1; };
+struct ClipRect { float x0, y0, x1, y1, sw; };
 static ClipRect g_clip[8];
 static int g_clip_n = 0;
 
@@ -155,20 +156,21 @@ static void apply_clip() {
 	C2D_Flush();
 	if (g_clip_n == 0) { C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0); return; }
 	const ClipRect& c = g_clip[g_clip_n - 1];
-	// 上画面の画面メモリは 240x400 を横に倒したもの
-	int l = (int)(TOP_HEIGHT - c.y1), t = (int)(TOP_WIDTH - c.x1);
-	int r = (int)(TOP_HEIGHT - c.y0), b = (int)(TOP_WIDTH - c.x0);
+	// 画面メモリは 240x(画面の幅) を横に倒したもの
+	const int sw = (int)c.sw;
+	int l = (int)(TOP_HEIGHT - c.y1), t = (int)(sw - c.x1);
+	int r = (int)(TOP_HEIGHT - c.y0), b = (int)(sw - c.x0);
 	if (l < 0) l = 0;
 	if (t < 0) t = 0;
 	if (r > TOP_HEIGHT) r = TOP_HEIGHT;
-	if (b > TOP_WIDTH) b = TOP_WIDTH;
+	if (b > sw) b = sw;
 	if (r < l) r = l;
 	if (b < t) b = t;
 	C3D_SetScissor(GPU_SCISSOR_NORMAL, l, t, r, b);
 }
 
-void draw_clip_begin(float x, float y, float w, float h) {
-	ClipRect c = { x, y, x + w, y + h };
+void draw_clip_begin(float x, float y, float w, float h, float screen_w) {
+	ClipRect c = { x, y, x + w, y + h, screen_w };
 	if (g_clip_n > 0) {
 		const ClipRect& o = g_clip[g_clip_n - 1];
 		if (c.x0 < o.x0) c.x0 = o.x0;
@@ -208,39 +210,53 @@ void draw_gradient_v(float x, float y, float w, float h, int top, int bottom, fl
 }
 
 // 角丸の四角形。半透明でも重なりが出ないように、重複しない図形で組み立てる
+// 角丸の四角。縁はなめらかにする(draw_round_rect_aa と同じ)
 void draw_round_rect(float x, float y, float w, float h, float r, int color, float alpha) {
+	draw_round_rect_aa(x, y, w, h, r, color, alpha);
+}
+
+void draw_round_rect_aa(float x, float y, float w, float h, float r, int color, float alpha) {
 
 	if (w <= 0 || h <= 0) return;
 	if (r > w / 2) r = w / 2;
 	if (r > h / 2) r = h / 2;
-	u32 c = color_rgb(color, alpha);
-	if (r < 1) {
-		C2D_DrawRectSolid(x, y, 0.0f, w, h, c);
-		return;
-	}
-	C2D_DrawRectSolid(x + r, y, 0.0f, w - 2 * r, h, c);
-	C2D_DrawRectSolid(x, y + r, 0.0f, r, h - 2 * r, c);
-	C2D_DrawRectSolid(x + w - r, y + r, 0.0f, r, h - 2 * r, c);
-
-	static float cs[7], sn[7];
-	static bool init = false;
-	if (!init) {
-		for (int i = 0; i <= 6; i++) {
-			cs[i] = cosf(i * (float)M_PI / 12);
-			sn[i] = sinf(i * (float)M_PI / 12);
+	if (w < 2 || h < 2) { C2D_DrawRectSolid(x, y, 0.0f, w, h, color_rgb(color, alpha)); return; }	// 細い線はそのまま
+	const float F = 1.0f;		// ぼかす幅
+	// 中身は縁から 0.5 ドット内側まで(ぼかしと合わせて元の大きさに見える)
+	float ix = x + 0.5f, iy = y + 0.5f, iw = w - 1, ih = h - 1, ir = r - 0.5f;
+	if (ir < 0) ir = 0;
+	u32 c = color_rgb(color, alpha), c0 = color_rgb(color, 0);
+	C2D_DrawRectSolid(ix + ir, iy, 0.0f, iw - 2 * ir, ih, c);
+	C2D_DrawRectSolid(ix, iy + ir, 0.0f, ir, ih - 2 * ir, c);
+	C2D_DrawRectSolid(ix + iw - ir, iy + ir, 0.0f, ir, ih - 2 * ir, c);
+	// 縁を一周する点(角は半径に合わせて 3〜12 分割)。中の点と、外へ F だけ出した点で帯を作る
+	int SEG = (int)(ir / 1.5f) + 3;
+	if (SEG > 12) SEG = 12;
+	const float ccx[4] = { ix + iw - ir, ix + iw - ir, ix + ir, ix + ir };
+	const float ccy[4] = { iy + ir, iy + ih - ir, iy + ih - ir, iy + ir };
+	float px[4 * 13], py[4 * 13], nx[4 * 13], ny[4 * 13];
+	int n = 0;
+	for (int k = 0; k < 4; k++) {		// 右上 → 右下 → 左下 → 左上(時計回り)
+		float a0 = -(float)M_PI / 2 + k * (float)M_PI / 2;
+		for (int i = 0; i <= SEG; i++) {
+			float a = a0 + i * ((float)M_PI / 2) / SEG;
+			nx[n] = cosf(a); ny[n] = sinf(a);
+			px[n] = ccx[k] + nx[n] * ir; py[n] = ccy[k] + ny[n] * ir;
+			n++;
 		}
-		init = true;
 	}
-	const float cx[4] = { x + r, x + w - r, x + w - r, x + r };
-	const float cy[4] = { y + r, y + r, y + h - r, y + h - r };
-	const float dx[4] = { -1, 1, 1, -1 };
-	const float dy[4] = { -1, -1, 1, 1 };
-	for (int k = 0; k < 4; k++) {
-		for (int i = 0; i < 6; i++) {
-			C2D_DrawTriangle(cx[k], cy[k], c,
-				cx[k] + dx[k] * cs[i] * r, cy[k] + dy[k] * sn[i] * r, c,
-				cx[k] + dx[k] * cs[i + 1] * r, cy[k] + dy[k] * sn[i + 1] * r, c, 0.0f);
+	for (int k = 0; k < 4; k++) {		// 角の扇形(中身)
+		if (ir <= 0) break;
+		for (int i = 0; i < SEG; i++) {
+			int a = k * (SEG + 1) + i;
+			C2D_DrawTriangle(ccx[k], ccy[k], c, px[a], py[a], c, px[a + 1], py[a + 1], c, 0.0f);
 		}
+	}
+	for (int i = 0; i < n; i++) {		// ぼかしの帯(角の間の直線も、次の点との間で埋まる)
+		int j = (i + 1) % n;
+		float ox0 = px[i] + nx[i] * F, oy0 = py[i] + ny[i] * F, ox1 = px[j] + nx[j] * F, oy1 = py[j] + ny[j] * F;
+		C2D_DrawTriangle(px[i], py[i], c, ox0, oy0, c0, px[j], py[j], c, 0.0f);
+		C2D_DrawTriangle(px[j], py[j], c, ox0, oy0, c0, ox1, oy1, c0, 0.0f);
 	}
 }
 
@@ -261,7 +277,7 @@ static inline void set_sprite_pos_snapped(C2D_Sprite* s, float x, float y) {
 
 void draw_sprite_ex(int id, float x, float y, float scale, float alpha, float cx, float cy) {
 
-	if (id < 0 || id >= SPRITES_NUMBER || alpha <= 0) return;
+	if (id < 0 || id >= SPRITES_ALL || !g_sprites[id].image.tex || alpha <= 0) return;
 	if (alpha > 1) alpha = 1;
 	const C2D_Image& img = g_sprites[id].image;
 	float w = img.subtex->width * scale, h = img.subtex->height * scale;
@@ -273,7 +289,7 @@ void draw_sprite_ex(int id, float x, float y, float scale, float alpha, float cx
 // 横と縦で別の倍率で描く。(cx, cy) は絵の中の基準点(0〜1)で、そこが (x, y) に来る
 void draw_sprite_xy(int id, float x, float y, float sx, float sy, float cx, float cy) {
 
-	if (id < 0 || id >= SPRITES_NUMBER) return;
+	if (id < 0 || id >= SPRITES_ALL || !g_sprites[id].image.tex) return;
 	const C2D_Image& img = g_sprites[id].image;
 	float w = img.subtex->width * sx, h = img.subtex->height * sy;
 	C2D_DrawImageAt(img, x - w * cx, y - h * cy, 0.0f, NULL, sx, sy);
@@ -282,7 +298,7 @@ void draw_sprite_xy(int id, float x, float y, float sx, float sy, float cx, floa
 // white: 0〜1 で絵を白に寄せる(白く光る演出用)
 void draw_sprite_white(int id, float x, float y, float scale, float alpha, float white) {
 
-	if (id < 0 || id >= SPRITES_NUMBER || alpha <= 0) return;
+	if (id < 0 || id >= SPRITES_ALL || !g_sprites[id].image.tex || alpha <= 0) return;
 	if (alpha > 1) alpha = 1;
 	if (white < 0) white = 0;
 	if (white > 1) white = 1;
@@ -295,14 +311,14 @@ void draw_sprite_white(int id, float x, float y, float scale, float alpha, float
 
 void draw_sprite(int id, float x, float y) {
 
-	if (id < 0 || id >= SPRITES_NUMBER) return;
+	if (id < 0 || id >= SPRITES_ALL || !g_sprites[id].image.tex) return;
 	set_sprite_pos_snapped(&g_sprites[id], x, y);
 	C2D_DrawSprite(&g_sprites[id]);
 }
 
 void draw_sprite_alpha(int id, float x, float y, float alpha) {
 
-	if (id < 0 || id >= SPRITES_NUMBER) return;
+	if (id < 0 || id >= SPRITES_ALL || !g_sprites[id].image.tex) return;
 	if (alpha <= 0) return;
 	if (alpha > 1) alpha = 1;
 	C2D_ImageTint tint;
@@ -347,4 +363,61 @@ void draw_text_cached(int id, float x, float y, float size, int color, int align
 		for (int i = 0; i < 4; i++) C2D_DrawText(&t, C2D_WithColor, x + d[i][0], y + d[i][1], g_text_depth, size, size, oc);
 	}
 	C2D_DrawText(&t, C2D_WithColor, x, y, g_text_depth, size, size, color_rgb(color));
+}
+
+// ---- これから描く物の不透明度を alpha 倍にする(1 で元に戻す)。citro2d が使っていない TexEnv の 5段目(4番)で掛ける。
+// 切り替えるたびに溜まった頂点を描き出すので、何度も切り替えないこと
+static float g_alpha_mul = 1.0f;
+void draw_set_alpha_mul(float a) {
+	if (a < 0) a = 0;
+	if (a > 1) a = 1;
+	if (a == g_alpha_mul) return;
+	C2D_Flush();
+	g_alpha_mul = a;
+	C3D_TexEnv* env = C3D_GetTexEnv(4);
+	C3D_TexEnvInit(env);
+	if (a < 1.0f) {
+		C3D_TexEnvSrc(env, C3D_Alpha, GPU_PREVIOUS, GPU_CONSTANT, GPU_PRIMARY_COLOR);
+		C3D_TexEnvFunc(env, C3D_Alpha, GPU_MODULATE);
+		C3D_TexEnvColor(env, ((u32)(a * 255 + 0.5f) << 24) | 0xFFFFFF);
+	}
+}
+
+// 四角 (x0,y0)-(x1,y1) の中で、(cx,cy) からの距離が r_in 〜 r_out の所を塗る(r_out が大きければ円の外すべて)
+void draw_ring_in_rect(float x0, float y0, float x1, float y1, float cx, float cy, float r_in, float r_out, int color, float alpha) {
+	if (x1 <= x0 || y1 <= y0 || r_out <= r_in) return;
+	if (cx < x0) cx = x0;
+	if (cx > x1) cx = x1;
+	if (cy < y0) cy = y0;
+	if (cy > y1) cy = y1;
+	const int N = 48;
+	float ang[N + 4];
+	int n = 0;
+	for (int i = 0; i < N; i++) ang[n++] = (float)(i * 2 * M_PI / N);
+	const float CX[4] = { x0, x1, x1, x0 }, CY[4] = { y0, y0, y1, y1 };
+	for (int i = 0; i < 4; i++) {
+		float a = atan2f(CY[i] - cy, CX[i] - cx);
+		if (a < 0) a += (float)(2 * M_PI);
+		ang[n++] = a;
+	}
+	std::sort(ang, ang + n);
+	u32 c = color_rgb(color, alpha);
+	auto edge = [&](float a) {	// 中心から a の向きに進んで四角の縁に当たるまでの長さ
+		float dx = cosf(a), dy = sinf(a), t = 1e9f;
+		if (dx > 1e-6f) t = std::min(t, (x1 - cx) / dx);
+		if (dx < -1e-6f) t = std::min(t, (x0 - cx) / dx);
+		if (dy > 1e-6f) t = std::min(t, (y1 - cy) / dy);
+		if (dy < -1e-6f) t = std::min(t, (y0 - cy) / dy);
+		return t < 0 ? 0.0f : t;
+	};
+	for (int i = 0; i < n; i++) {
+		float a0 = ang[i], a1 = i + 1 < n ? ang[i + 1] : ang[0] + (float)(2 * M_PI);
+		if (a1 - a0 < 1e-5f) continue;
+		float e0 = edge(a0), e1 = edge(a1);
+		float i0 = std::min(r_in, e0), o0 = std::min(r_out, e0), i1 = std::min(r_in, e1), o1 = std::min(r_out, e1);
+		if (o0 <= i0 && o1 <= i1) continue;
+		float c0 = cosf(a0), s0 = sinf(a0), c1 = cosf(a1), s1 = sinf(a1);
+		C2D_DrawTriangle(cx + c0 * i0, cy + s0 * i0, c, cx + c1 * i1, cy + s1 * i1, c, cx + c1 * o1, cy + s1 * o1, c, 0);
+		C2D_DrawTriangle(cx + c0 * i0, cy + s0 * i0, c, cx + c1 * o1, cy + s1 * o1, c, cx + c0 * o0, cy + s0 * o0, c, 0);
+	}
 }

@@ -31,7 +31,7 @@ int tja_parse_course(const std::string& value) {
 	if (equals_ci(v, "Hard")) return COURSE_HARD;
 	if (equals_ci(v, "Oni")) return COURSE_ONI;
 	if (equals_ci(v, "Edit") || equals_ci(v, "Ura")) return COURSE_EDIT;
-	return -1;
+	return COURSE_ONI;	// 知らない名前・空はおに(OpenTaiko と同じ)
 }
 
 static std::string strip_subtitle_prefix(const std::string& s) {
@@ -89,7 +89,8 @@ bool tja_scan(SongEntry& song) {
 	else utf8 = is_valid_utf8(p, raw.size());
 
 	int course = COURSE_ONI, level = 0, level_icon = 0;
-	bool in_chart = false, any = false;
+	int level_all = 0, level_icon_all = 0;	// COURSE: より前の LEVEL(LEVEL の無いコースに使う)
+	bool in_chart = false, any = false, seen_course = false;
 
 	while (p < end) {
 
@@ -136,12 +137,30 @@ bool tja_scan(SongEntry& song) {
 		if (key == "TITLE") song.title = trim(value);	// 空なら曲名も空(OpenTaiko と同じ。TITLE の行が無い時だけファイル名)
 		else if (key == "SUBTITLE") { song.subtitle = strip_subtitle_prefix(trim(value)); song.sub_hide = trim(value).compare(0, 2, "--") == 0; }
 		else if (key == "WAVE") song.wave = trim(strip_comment(value));
-		else if (key == "COURSE") course = tja_parse_course(strip_comment(value));
-		else if (key == "LEVEL") { level = (int)parse_double(strip_comment(value), 0); level_icon = tja_level_icon(strip_comment(value)); }
+		else if (key == "COURSE") {
+			int c = tja_parse_course(strip_comment(value));
+			// LEVEL は前のコースから引き継がない(同じコースを続けて書いた時は、書いてあった値のまま)
+			if (!seen_course || c != course) {
+				level = level_all;
+				level_icon = level_icon_all;
+				if (c >= 0 && song.course[c]) { level = song.level[c]; level_icon = song.level_icon[c]; }
+			}
+			course = c;
+			seen_course = true;
+		}
+		else if (key == "LEVEL") {
+			level = (int)parse_double(strip_comment(value), 0);
+			if (level < 0) level = 0;
+			level_icon = tja_level_icon(strip_comment(value));
+			if (!seen_course) { level_all = level; level_icon_all = level_icon; }
+		}
 		else if (key == "GENRE") song.genre_name = trim(strip_comment(value));
 		else if (key == "MAKER") song.maker = trim(strip_comment(value));
-		else if (key.size() == 14 && key.compare(0, 13, "NOTESDESIGNER") == 0 && key[13] >= '0' && key[13] <= '4')
-			song.designer[key[13] - '0'] = trim(strip_comment(value));
+		else if (key.compare(0, 13, "NOTESDESIGNER") == 0) {
+			// COURSE: の後に書いたものは、番号に関係なくそのコースの作者(OpenTaiko と同じ)
+			int c = seen_course ? course : key.size() == 14 && key[13] >= '0' && key[13] <= '4' ? key[13] - '0' : -1;
+			if (c >= 0 && c < COURSE_NUM) song.designer[c] = trim(strip_comment(value));
+		}
 		else if (key == "DEMOSTART") { double v = parse_double(strip_comment(value), 0); song.demostart = v > 0 && v < 3600 ? v : 0; }
 	}
 	song.title_base = song.title;
@@ -218,6 +237,17 @@ std::string tja_title_key(bool fallback) { return lang_key("TITLE", fallback); }
 std::string tja_subtitle_key(bool fallback) { return lang_key("SUBTITLE", fallback); }
 
 // ---------------------------------------------------------------- 譜面の解析
+
+// SCOREINIT / SCOREDIFF の値。OpenTaiko・TJAPlayer3 と同じく、全体が整数(-32768〜32767)の時だけ使い、
+// それ以外("1000d" など)と空の値は無視する(前の値のまま。何も無ければ -1 = 自動で計算)
+static void parse_score_value(const std::string& s, int& out) {
+	std::string t = trim(s);
+	if (t.empty()) return;
+	char* end = NULL;
+	long v = strtol(t.c_str(), &end, 10);
+	if (end == t.c_str() || *end != '\0' || v < -32768 || v > 32767) return;
+	out = (int)v;
+}
 
 static bool parse_exam(const std::string& v0, DanExam& e);
 
@@ -299,10 +329,20 @@ struct Item {
 
 class ChartParser {
 public:
-	ChartParser(Chart& c, const ChartOption& o, const std::vector<int> balloons[4])
+	ChartParser(Chart& c, const ChartOption& o, const std::vector<int> balloons[4], const int balloon_def[4])
 		: chart(c), opt(o) {
 		for (int i = 0; i < 4; i++) balloon[i] = balloons[i];
 		for (int i = 0; i < 4; i++) balloon_idx[i] = 0;
+		// どの風船の並びを使うか(OpenTaiko と同じ)。#START のすぐ前に書いたものがあれば、離れた所のものは無いとみなす
+		//   分岐ごとの BALLOONEXP / MAS / NOR が無い、または BALLOON と BALLOONNOR の両方がある → BALLOON を出てきた順に
+		//   BALLOON と BALLOONEXP / MAS → 普通は BALLOON、玄人・達人はそれぞれの並び
+		//   BALLOON が無い → 分岐ごとの並び(分岐していない所は BALLOONNOR)
+		int mx = 0;
+		bool def[4];
+		for (int i = 0; i < 4; i++) mx = std::max(mx, balloon_def[i]);
+		for (int i = 0; i < 4; i++) def[i] = balloon_def[i] > 0 && balloon_def[i] == mx;
+		balloon_common = (!def[BRANCH_N] && !def[BRANCH_E] && !def[BRANCH_M]) || (def[BRANCH_N] && def[0]);
+		if (!balloon_common && def[0]) balloon[BRANCH_N] = balloon[0];
 		st.time = 0;
 		st.beat = 0;
 		st.bpm = c.bpm > 0 ? c.bpm : 120.0;
@@ -320,6 +360,7 @@ public:
 		for (int i = 0; i < 4; i++) roll[i] = -1;
 		st.last_measure_start = 0;
 		st.has_measure = false;
+		last_roll_end = sec_last_measure = -1e18;
 		branch = BRANCH_COMMON;
 		in_branch_section = false;
 		branch_parsed = false;
@@ -352,7 +393,9 @@ public:
 		}
 
 		std::string key, value;
-		if (split_header(t, key, value)) {
+		// 数字で始まる行は譜面。それ以外で ':' のある行は譜面ではない(OpenTaiko と同じ)
+		if (!isdigit((unsigned char)t[0]) && t.find(':') != std::string::npos) {
+			if (!split_header(t, key, value)) return false;
 			// OpenTaiko: 段位道場の #NEXTSONG の後の EXAMn は、その曲だけの条件
 			// 命令と同じ順に処理するため、命令として並べる(#NEXTSONG は小節を処理する時に効く)
 			if (key.size() == 5 && key.compare(0, 4, "EXAM") == 0 && key[4] >= '1' && key[4] <= '9' && items.size() < MAX_ITEMS_PER_MEASURE) {
@@ -369,7 +412,7 @@ public:
 			if (c == ',') {
 				flush_measure();
 			}
-			else if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'I' && c != 'E')) {
+			else if (isalnum((unsigned char)c)) {	// 音符に無い英字も 1 文字分の空白として数える(OpenTaiko と同じ)
 				if (items.size() < MAX_ITEMS_PER_MEASURE) {
 					Item it;
 					it.note = c;
@@ -399,6 +442,9 @@ private:
 	const ChartOption& opt;
 	std::vector<int> balloon[4];	// 0:共通 1:普通 2:玄人 3:達人
 	size_t balloon_idx[4];
+	bool balloon_common;			// 分岐があっても BALLOON: を出てきた順に使う
+	double last_roll_end;			// いちばん後の連打の終わり(連打の分岐の判定の時刻に使う)
+	double sec_last_measure;		// 分岐の中で、先に書いた分岐の最後の小節の時刻
 	int roll[4];					// 連打中のノーツのindex(分岐ルート毎)。なければ -1
 	ParseState st, branch_snapshot;
 	std::vector<Item> items;
@@ -458,7 +504,8 @@ private:
 			}
 		}
 		if (a.size() < 2) return;
-		double dur = parse_double(a[0], -1);
+		double dur = parse_double(a[0], 0);
+		if (dur < 0) dur = 0;
 		if (!(dur >= 0) || dur > 600) return;
 		double re = 0, im = 0;
 		size_t dir_idx = 2;
@@ -486,6 +533,11 @@ private:
 		std::string cmd, arg;
 		size_t k = 1;
 		while (k < cmd_line.size() && (isalpha((unsigned char)cmd_line[k]) || cmd_line[k] == '_')) k++;
+		{	// "#BRANCHSTARTp,…" のように大文字の命令のすぐ後に小文字が続く時は、そこまでが命令
+			size_t u = 1;
+			while (u < k && (isupper((unsigned char)cmd_line[u]) || cmd_line[u] == '_')) u++;
+			if (u < k && u >= 6) k = u;
+		}
 		cmd = to_upper(cmd_line.substr(1, k - 1));
 		arg = trim(cmd_line.substr(k));
 
@@ -505,20 +557,20 @@ private:
 			}
 		}
 		else if (cmd == "MEASURE") {
-			double v = -1;
+			double v = 0;
 			size_t slash = arg.find('/');
 			if (slash != std::string::npos) {
 				double a = parse_double(arg.substr(0, slash), 0);
 				double b = parse_double(arg.substr(slash + 1), 0);
 				if (b != 0) v = a / b;
 			}
-			else v = parse_double(arg, -1);
+			// '/' の無いものは無視する(OpenTaiko・TJAPlayer3 と同じ)
 			// マイナスも OpenTaiko と同じくそのまま使う(BPM と符号が違えば時間が巻き戻る)
 			if (isfinite(v) && fabs(v) > 1e-9 && fabs(v) < 100) st.measure = v;	// TJAPlayer3 と同じく、小節の途中でも以降の音符から反映
 		}
 		else if (cmd == "DELAY") {
 			double v = parse_double(arg, 0);
-			if (v > -60 && v < 60) {
+			if (v > -3600 && v < 3600) {
 				st.time += v;
 				st.beat += v * st.bpm / 15.0;
 			}
@@ -567,8 +619,9 @@ private:
 			std::vector<double> v;
 			for (size_t i = 0; i < a.size(); i++) if (!trim(a[i]).empty()) v.push_back(parse_double(a[i], 0));
 			if (v.size() >= 2) {
-				st.appear = v[0] > 0 && v[0] < 600 ? v[0] : 0;
-				st.move = v[1] > 0 && v[1] < 600 ? v[1] : 0;
+				// マイナスもそのまま(叩く時刻より後に出る・動き出す。見えない音符などの仕掛けに使われる)。0 は指定なし
+				st.appear = fabs(v[0]) >= 0.001 && fabs(v[0]) < 600 ? v[0] : 0;
+				st.move = fabs(v[1]) >= 0.001 && fabs(v[1]) < 600 ? v[1] : 0;
 			}
 		}
 		else if (cmd == "JPOSSCROLL") jposscroll(arg);
@@ -602,6 +655,8 @@ private:
 			st.time += gap;
 			st.beat += gap * st.bpm / 15.0;
 			d.start_time = st.time;
+			st.last_measure_start = st.time - 1.0;	// 曲のはじめの分岐は、前の曲の小節ではなく幕が開いてから判定する(OpenTaiko)
+			st.has_measure = true;
 			if (!chart.dan.empty()) seg++;
 			chart.dan.push_back(d);
 		}
@@ -614,39 +669,75 @@ private:
 
 			BranchPoint bp;
 			bp.start_time = st.time;
-			bp.judge_time = st.has_measure ? st.last_measure_start : st.time;
-			bp.condition = BRANCH_COND_PRECISION;
+			// 直前の小節の始まりで判定する。最初の小節から分岐する時は、譜面が始まる 4 拍前(OpenTaiko)
+			bp.judge_time = st.has_measure ? st.last_measure_start : -fabs(4 * 60.0 / (chart.bpm > 0 ? chart.bpm : 120.0));
+			bp.condition = BRANCH_COND_KEEP;
+			bp.range = BRANCH_RANGE_M;
 			bp.x = bp.y = 0;
 			bp.branch = (uint8_t)branch;
 
-			std::vector<std::string> a = split(arg, ',');
-			if (a.size() >= 1) {	// TJAPlayer3 と同じく、知らない条件は精度分岐
-				std::string k = to_upper(trim(a[0]));
-				if (k == "R") bp.condition = BRANCH_COND_ROLL;
-				else if (k == "S") bp.condition = BRANCH_COND_SCORE;
-				else if (k == "D") bp.condition = BRANCH_COND_NONE;
-				else bp.condition = BRANCH_COND_PRECISION;
+			std::string as = trim(arg);
+			{	// "p50,80" のように条件と値の間に , が無いものも読む(OpenTaiko)
+				size_t k = 0;
+				while (k < as.size() && isalpha((unsigned char)as[k])) k++;
+				size_t m = k;
+				while (m < as.size() && (as[m] == ' ' || as[m] == '\t')) m++;
+				if (k > 0 && m < as.size() && (isdigit((unsigned char)as[m]) || as[m] == '-' || as[m] == '.')) as = as.substr(0, k) + "," + as.substr(m);
+			}
+			std::vector<std::string> a = split(as, ',');
+			for (size_t k = 0; k < a.size(); k++) a[k] = trim(a[k]);
+			if (!a.empty() && !a[0].empty()) {
+				const std::string& k = a[0];
+				std::string lo = k;
+				for (size_t q = 0; q < lo.size(); q++) lo[q] = (char)tolower((unsigned char)lo[q]);
+				bool big = isupper((unsigned char)k[0]) != 0;	// OpenTaiko と同じく1文字目だけで見る
+				if (lo.compare(0, 3, "lc:") == 0 || lo.compare(0, 4, "lcf:") == 0 || lo == "lt" || lo == "ltf") bp.condition = BRANCH_COND_KEEP;	// 譜面の変数(未対応)
+				else if (lo == "r") bp.condition = big ? BRANCH_COND_ROLL_BIG : BRANCH_COND_ROLL;
+				else if (lo == "rb") bp.condition = big ? BRANCH_COND_BALLOON_BIG : BRANCH_COND_BALLOON;
+				else if (lo == "s") bp.condition = BRANCH_COND_SCORE;
+				else if (lo == "p") bp.condition = big ? BRANCH_COND_PRECISION_BIG : BRANCH_COND_PRECISION;
+				else if (lo == "pp") bp.condition = big ? BRANCH_COND_PERFECT_RATE_BIG : BRANCH_COND_PERFECT_RATE;
+				else if (lo == "d") bp.condition = BRANCH_COND_PERFECT_BIG;	// OpenTaiko: 大きい音符の良の数
+				else if (lo == "jp") bp.condition = big ? BRANCH_COND_PERFECT_BIG : BRANCH_COND_PERFECT;
+				else if (lo == "jg") bp.condition = big ? BRANCH_COND_NICE_BIG : BRANCH_COND_NICE;
+				else if (lo == "jb") bp.condition = big ? BRANCH_COND_BAD_BIG : BRANCH_COND_BAD;
+				else bp.condition = BRANCH_COND_PRECISION;	// TJAPlayer3 と同じく、知らない条件は精度分岐
+				if (a.size() >= 4) {
+					const std::string& r = a[3];
+					if (r == "l") bp.range = BRANCH_RANGE_L;
+					else if (r == "le") bp.range = BRANCH_RANGE_LE;
+					else if (r == "e") bp.range = BRANCH_RANGE_E;
+					else if (r == "mt") bp.range = BRANCH_RANGE_MT;
+					else if (r == "d") bp.range = BRANCH_RANGE_D;
+				}
 			}
 			if (a.size() >= 2) bp.x = parse_double(a[1], 0);
 			if (a.size() >= 3) bp.y = parse_double(a[2], 0);
+			if (bp.condition == BRANCH_COND_ROLL || bp.condition == BRANCH_COND_ROLL_BIG || bp.condition == BRANCH_COND_BALLOON || bp.condition == BRANCH_COND_BALLOON_BIG) {
+				// 連打の分岐: 直前の小節の中の連打も数えるため、その連打が終わる時刻(まだ続いていれば分岐の時刻)まで待つ
+				bool rolling = false;
+				for (int i = 0; i < 4; i++) rolling = rolling || roll[i] >= 0;
+				double jt = rolling ? st.time : std::min(last_roll_end, st.time);
+				if (jt > bp.judge_time) bp.judge_time = jt;
+			}
 			chart.branches.push_back(bp);
 			chart.has_branch = true;
 
 			in_branch_section = true;
 			branch_parsed = false;
+			sec_last_measure = -1e18;
 			branch_snapshot = st;
 		}
 		else if (cmd == "N" || cmd == "E" || cmd == "M") {
 			if (!in_branch_section) return;
-			if (branch_parsed) {	// 2つ目以降の分岐は分岐開始時点から(TJAPlayer3 と同じく時刻・BPM・SCROLL だけ戻す)
-				st.time = branch_snapshot.time;
-				st.beat = branch_snapshot.beat;
-				st.bpm = branch_snapshot.bpm;
-				st.scroll = branch_snapshot.scroll;
-				st.scroll_y = branch_snapshot.scroll_y;
-				st.hs_re = branch_snapshot.hs_re;
-				st.hs_im = branch_snapshot.hs_im;
+			if (branch_parsed) {
+				// 2つ目以降の分岐は、分岐開始時点の状態から(OpenTaiko と同じく、MEASURE・BARLINEOFF・DIRECTION・SUDDEN・スクロールの方式も戻す)
+				if (st.has_measure) sec_last_measure = std::max(sec_last_measure, st.last_measure_start);
+				bool doron = st.doron;
+				st = branch_snapshot;
+				st.doron = doron;
 			}
+			senote_fix = -1;
 			branch_parsed = true;
 			branch = (cmd == "N") ? BRANCH_N : (cmd == "E") ? BRANCH_E : BRANCH_M;
 			add_tempo();	// 分岐ごとに BPM の流れを持つ
@@ -659,6 +750,11 @@ private:
 
 	void end_branch_section() {
 		in_branch_section = false;
+		if (sec_last_measure > -1e17 && (!st.has_measure || sec_last_measure > st.last_measure_start)) {	// どの分岐でも、いちばん後の小節
+			st.last_measure_start = sec_last_measure;
+			st.has_measure = true;
+		}
+		senote_fix = -1;
 		branch_parsed = false;
 		branch = BRANCH_COMMON;
 		add_tempo();
@@ -666,10 +762,11 @@ private:
 
 	int next_balloon() {
 
-		int b = (branch >= BRANCH_N && !balloon[branch].empty()) ? branch : 0;
+		int b = balloon_common ? 0 : branch >= BRANCH_N ? branch : BRANCH_N;
 		int v = 5;
 		if (balloon_idx[b] < balloon[b].size()) v = balloon[b][balloon_idx[b]];
-		balloon_idx[b]++;
+		if (balloon_common || branch >= BRANCH_N) balloon_idx[b]++;
+		else for (int i = BRANCH_N; i <= BRANCH_M; i++) balloon_idx[i]++;	// 分岐していない所の風船は、どの分岐の並びでも 1 つ進む
 		if (v <= 0) v = 5;
 		if (v > 9999) v = 9999;
 		return v;
@@ -718,13 +815,15 @@ private:
 		bool rolling = roll[branch] >= 0 || roll[BRANCH_COMMON] >= 0;
 		if (branch == BRANCH_COMMON) for (int i = 1; i < 4; i++) rolling = rolling || roll[i] >= 0;
 		if (rolling) {
-			if (type == NOTE_ROLL_END) {
+			// 連打・風船の始まりではない音符は、閉じていない連打をそこで終わらせてから置く(太鼓さん次郎・OpenTaiko と同じ)
+			if (type == NOTE_ROLL_END || !note_is_roll(type)) {
 				for (int i = 0; i < 4; i++) {
 					bool target = (branch == BRANCH_COMMON) || i == branch || (i == BRANCH_COMMON && roll[branch] < 0);
 					if (!target || roll[i] < 0) continue;
 					Note& r = chart.notes[roll[i]];
 					r.end_time = st.time > r.time ? st.time : r.time;
 					r.end_beat = st.beat > r.beat ? st.beat : r.beat;
+					last_roll_end = std::max(last_roll_end, r.end_time);
 					if (r.smode == st.smode) {	// スクロールの方式が途中で変わった時は先頭の速さのまま
 						r.has_end = true;
 						r.end_speed = speed_now();
@@ -737,16 +836,14 @@ private:
 					if (r.type == NOTE_KUSUDAMA && r.border < 0) r.border = (float)((r.end_time - r.time) * 0.6);
 					roll[i] = -1;
 				}
+				if (type == NOTE_ROLL_END) return;
+			}
+			else {
+				// 55558 のような連打の重ね書きは無視。くす玉の中のものは、ボーナスの境目(9009008 なら 2つ目の 9 まで。いくつもあれば最後のもの)
+				int ri = roll[branch] >= 0 ? roll[branch] : roll[BRANCH_COMMON];
+				if (ri >= 0 && chart.notes[ri].type == NOTE_KUSUDAMA) chart.notes[ri].border = (float)(st.time - chart.notes[ri].time);
 				return;
 			}
-			// 55558 のような連打の重ね書きは無視。連打中の 1〜4 は TJAPlayer3 と同じく音符として置く
-			// くす玉の中の 2つ目の 9 は、ボーナスの境目(9009008 なら 2つ目の 9 まで)
-			if (type == NOTE_KUSUDAMA) {
-				int ri = roll[branch] >= 0 ? roll[branch] : roll[BRANCH_COMMON];
-				if (ri >= 0 && chart.notes[ri].type == NOTE_KUSUDAMA && chart.notes[ri].border < 0)
-					chart.notes[ri].border = (float)(st.time - chart.notes[ri].time);
-			}
-			if (note_is_roll(type)) return;
 		}
 		if (type == NOTE_ROLL_END) return;
 		if (chart.notes.size() >= MAX_NOTES_PER_CHART) return;
@@ -905,7 +1002,17 @@ static void senote_core(const std::vector<Note>& notes, const std::vector<int>& 
 				se[i] = SENOTE_DON;
 				continue;
 			}
-			if (tm[D - 2] >= 2.4 && near_eq(tm[D - 1], 1) && near_eq(tm[D + 1], 1) && tm[D + 2] >= 2.4 &&
+			// ドコドコドン(16分の 5 つ)
+			if (tm[D - 3] >= 3.4 && near_eq(tm[D - 2], 2) && near_eq(tm[D - 1], 1) && near_eq(tm[D + 1], 1) && near_eq(tm[D + 2], 2) && tm[D + 3] >= 3.4 &&
+				sort[D - 2] == NOTE_DON && sort[D - 1] == NOTE_DON && sort[D + 1] == NOTE_DON && sort[D + 2] == NOTE_DON) {
+				se[i - 2] = SENOTE_DO;
+				se[i - 1] = SENOTE_KO;
+				se[i] = SENOTE_DO;
+				se[i + 1] = SENOTE_KO;
+				se[i + 2] = SENOTE_DON;
+				i += 2;
+			}
+			else if (tm[D - 2] >= 2.4 && near_eq(tm[D - 1], 1) && near_eq(tm[D + 1], 1) && tm[D + 2] >= 2.4 &&
 				sort[D - 1] == NOTE_DON && sort[D + 1] == NOTE_DON) se[i] = SENOTE_KO;	// ドコドン
 			else if (tm[D + 1] > 2) se[i] = SENOTE_DON;
 			else if (tm[D + 1] >= 1.4 && tm[D - 1] <= 1.4) se[i] = SENOTE_DON;
@@ -951,8 +1058,10 @@ static void assign_senotes(Chart& chart) {
 			done[list[k]] = true;
 		}
 	}
-	// #SENOTECHANGE で決められた文字
-	for (size_t i = 0; i < notes.size(); i++) if (notes[i].senote_fix < SENOTE_NUM) notes[i].senote = notes[i].senote_fix;
+	// #SENOTECHANGE で決められた文字。OpenTaiko・TJAPlayer3 と同じく小さいドン・カッだけ
+	// (大音符・連打・風船・カドンなどは文字が決まっていて、#SENOTECHANGE があっても変わらない)
+	for (size_t i = 0; i < notes.size(); i++)
+		if (notes[i].senote_fix < SENOTE_NUM && (notes[i].type == NOTE_DON || notes[i].type == NOTE_KATSU)) notes[i].senote = notes[i].senote_fix;
 }
 bool bar_time_less(const BarLine& a, const BarLine& b) { return a.time < b.time; }
 bool event_time_less(const ChartEvent& a, const ChartEvent& b) { return a.time < b.time; }
@@ -1211,7 +1320,9 @@ bool tja_load_text(const SongEntry& song, std::string& text, int course, const C
 	split_lines(text, lines);
 	text.clear();
 
-	// 読む譜面を決める: 1人用の "#START" を優先し、無ければ "#START P1"(2人用譜面の1P側)
+	// 読む譜面を決める
+	//   1P: 1人用の "#START" を優先し、無ければ "#START P1"(STYLE:Double の譜面の1P側)
+	//   2P: "#START P2"(STYLE:Double の譜面の2P側)を優先し、無ければ 1P と同じ
 	size_t target = (size_t)-1;
 	{
 		int cur = COURSE_ONI, best = 1 << 30;
@@ -1223,7 +1334,8 @@ bool tja_load_text(const SongEntry& song, std::string& text, int course, const C
 			if (is_start_line(line, &up)) {
 				if (!in_chart && cur == course) {
 					int p = start_player(up);
-					int rank = p == 0 ? 0 : p == 1 ? 1 : 2 + p;
+					int rank = p == 0 ? 1 : p == 1 ? 2 : 3 + p;
+					if (opt.player == 2 && p == 2) rank = 0;
 					if (rank < best) { best = rank; target = i; }
 				}
 				in_chart = true;
@@ -1239,6 +1351,7 @@ bool tja_load_text(const SongEntry& song, std::string& text, int course, const C
 
 	int cur_course = COURSE_ONI;
 	std::vector<int> balloons[4];
+	int balloon_def[4] = { 0, 0, 0, 0 };	// 0 = 無い、1 = ある、2 = #START のすぐ前にある
 	int scoreinit = -1, scorediff = -1;
 	bool in_other_chart = false, found = false, seen_course = false;
 
@@ -1258,7 +1371,16 @@ bool tja_load_text(const SongEntry& song, std::string& text, int course, const C
 				chart.scoreinit = scoreinit;
 				chart.scorediff = scorediff;
 
-				ChartParser parser(chart, opt, balloons);
+				// 譜面の中に書かれた風船の数も使う(OpenTaiko)
+				for (size_t j = i + 1; j < lines.size(); j++) {
+					if (is_end_line(trim(lines[j]))) break;
+					std::string k2, v2;
+					const std::string l2 = trim(lines[j]);
+					if (l2.compare(0, 7, "BALLOON") != 0 || !split_header(l2, k2, v2)) continue;
+					int b2 = k2 == "BALLOON" ? 0 : k2 == "BALLOONNOR" ? BRANCH_N : k2 == "BALLOONEXP" ? BRANCH_E : k2 == "BALLOONMAS" ? BRANCH_M : -1;
+					if (b2 >= 0) { balloons[b2] = parse_balloon_list(v2); balloon_def[b2] = 2; }
+				}
+				ChartParser parser(chart, opt, balloons, balloon_def);
 				size_t j = i + 1;
 				for (; j < lines.size(); j++) {
 					if (parser.line(lines[j])) break;
@@ -1268,6 +1390,7 @@ bool tja_load_text(const SongEntry& song, std::string& text, int course, const C
 			}
 			else if (t.compare(0, 4, "#END") == 0) {
 				in_other_chart = false;
+				for (int b = 0; b < 4; b++) if (balloon_def[b]) balloon_def[b] = 1;
 			}
 			else if (!in_other_chart && (cur_course == course || !seen_course)) {
 				// 譜面の前に置く命令(TJAPlayer3 はコースの範囲で読む)
@@ -1282,6 +1405,11 @@ bool tja_load_text(const SongEntry& song, std::string& text, int course, const C
 		std::string key, value;
 		if (!split_header(line, key, value)) continue;
 
+		// ほかのコースに書いた 風船の数・配点・ライフなどは使わない(COURSE: より前に書いたものは全部のコースに効く)
+		const bool mine = !seen_course || cur_course == course;
+		if (!mine && (key.compare(0, 7, "BALLOON") == 0 || key.compare(0, 5, "SCORE") == 0 || key == "LIFE" || key == "HIDDENBRANCH")) continue;
+		if (key == "STYLE" || key == "COURSE") for (int b = 0; b < 4; b++) if (balloon_def[b]) balloon_def[b] = 1;
+
 		if (key == "TITLE") chart.title = trim(value);
 		else if (key == "SUBTITLE") { chart.subtitle = trim(value); sub_hide = chart.subtitle.compare(0, 2, "--") == 0; }	// "--" 付きは演奏画面で非表示にするため加工しない
 		else if (key == loc_title) { std::string v = trim(value); if (!v.empty()) title_loc = v; }
@@ -1294,7 +1422,9 @@ bool tja_load_text(const SongEntry& song, std::string& text, int course, const C
 		}
 		else if (key == "WAVE") chart.wave = trim(strip_comment(value));
 		else if (key == "MAKER") chart.maker = trim(strip_comment(value));
-		else if (key == "NOTESDESIGNER" + std::to_string(course) && course < 5) chart.designer = trim(strip_comment(value));
+		else if (key.compare(0, 13, "NOTESDESIGNER") == 0) {
+			if (seen_course ? cur_course == course : (course < 5 && key == "NOTESDESIGNER" + std::to_string(course))) chart.designer = trim(strip_comment(value));
+		}
 		else if (key == "BPM") {
 			std::string v = strip_comment(value);
 			for (size_t k = 0; k < v.size(); k++) if (v[k] == ',') v[k] = '.';	// "120,5" も読む(TJAPlayer3)
@@ -1308,12 +1438,12 @@ bool tja_load_text(const SongEntry& song, std::string& text, int course, const C
 		else if (key == "SCOREMODE") chart.scoremode = parse_int(strip_comment(value), 2);
 		else if (key == "COURSE") { cur_course = tja_parse_course(strip_comment(value)); seen_course = true; }
 		else if (key == "LEVEL") { if (cur_course == course) { chart.level = (int)parse_double(strip_comment(value), chart.level); chart.level_icon = tja_level_icon(strip_comment(value)); } }
-		else if (key == "BALLOON") balloons[0] = parse_balloon_list(value);
-		else if (key == "BALLOONNOR") balloons[BRANCH_N] = parse_balloon_list(value);
-		else if (key == "BALLOONEXP") balloons[BRANCH_E] = parse_balloon_list(value);
-		else if (key == "BALLOONMAS") balloons[BRANCH_M] = parse_balloon_list(value);
-		else if (key == "SCOREINIT") scoreinit = parse_int(split(strip_comment(value), ',')[0], -1);
-		else if (key == "SCOREDIFF") scorediff = parse_int(strip_comment(value), -1);
+		else if (key == "BALLOON") { balloons[0] = parse_balloon_list(value); balloon_def[0] = 2; }
+		else if (key == "BALLOONNOR") { balloons[BRANCH_N] = parse_balloon_list(value); balloon_def[BRANCH_N] = 2; }
+		else if (key == "BALLOONEXP") { balloons[BRANCH_E] = parse_balloon_list(value); balloon_def[BRANCH_E] = 2; }
+		else if (key == "BALLOONMAS") { balloons[BRANCH_M] = parse_balloon_list(value); balloon_def[BRANCH_M] = 2; }
+		else if (key == "SCOREINIT") parse_score_value(split(strip_comment(value), ',')[0], scoreinit);	// 2つ目の値は OpenTaiko でも使わない
+		else if (key == "SCOREDIFF") parse_score_value(strip_comment(value), scorediff);
 		else if (key == "BGIMAGE") chart.bgimage = trim(strip_comment(value));
 		else if (key == "HEADSCROLL") {
 			double v = parse_double(strip_comment(value), 1.0);
@@ -1329,6 +1459,10 @@ bool tja_load_text(const SongEntry& song, std::string& text, int course, const C
 					chart.exams[idx] = e;
 				}
 			}
+		}
+		else if (key == "TOTAL") {	// 太鼓さん次郎: 全部良で叩いた時の魂ゲージの増え方の合計(BMS の #TOTAL と同じく、満タンが 100)
+			std::string v = trim(strip_comment(value));
+			chart.total = v.empty() ? -1 : parse_double(v, -1);
 		}
 		else if (key == "GAUGEINCR") { if (!trim(strip_comment(value)).empty()) chart.gauge_incr = parse_gauge_incr(strip_comment(value)); }
 	}

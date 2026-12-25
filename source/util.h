@@ -26,5 +26,11 @@ std::vector<std::string> split(const std::string& s, char sep);
 double parse_double(const std::string& s, double def);
 int parse_int(const std::string& s, int def);
 
+// JSON を読む(BOM は飛ばす)。壊れている・入れ子が深すぎる(jansson は再帰で読むのでスタックがあふれる)時は NULL
+struct json_t;
+json_t* json_parse_safe(const std::string& raw);
+// 読めなかったファイルを <path>.bak に残す(この後、作り直して上書きする時のため)
+void keep_backup(const std::string& path);
+
 std::string path_join(const std::string& dir, const std::string& name);
 bool file_exists(const std::string& path);

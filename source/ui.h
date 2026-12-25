@@ -13,6 +13,7 @@
 #define UI_PERFECT     0xFF9A1F	// 良のオレンジ
 #define UI_ROLL        0xFFD800	// 連打の黄色(連打ノーツの色)
 #define UI_TEXT        0xFFFFFF
+#define UI_TITLE2      0x66DDFF	// アプリ名の「2」の水色
 #define UI_TEXT_SUB    0xA6ACD0
 #define UI_TEXT_DIM    0x6C7299
 
@@ -20,7 +21,9 @@ int ui_course_color(int course);
 
 void ui_background(float w, float h);
 // 上部のバー。title は左、right は右に表示
-void ui_header(float w, const char* title, const char* right);
+#define APP_NAME "TJAPlayer for 3DS 2"
+float ui_app_name(float x, float y, float size, int align = 0);	// アプリ名(「2」だけ水色)。戻り値は幅
+void ui_header(float w, const char* title, const char* right);	// title が NULL ならアプリ名
 // 下部のバー
 void ui_footer_begin(float w, float h);
 // ボタン記号とラベルを描き、次の x を返す
@@ -38,6 +41,9 @@ void ui_tri_down(float x, float y, float size, int color);
 // ★ + 数字。右端 right に揃えて描き、幅を返す
 // 王冠。kind: 1=銀(クリア) 2=金(フルコンボ) 3=虹(ドンだフルコンボ)。s は横幅の半分
 void ui_crown(float cx, float cy, float s, int kind);
+void ui_heart(float cx, float cy, float r, int color);	// お気に入りの印
 float ui_star_number(float right, float y, float size, int color, int value, int icon = 0);
+// 並べた時に★の位置がそろうように、数字は「10+」の幅の枠に左寄せで書く(★はその左)。戻り値は全体の幅
+float ui_star_number_fixed(float right, float y, float size, int color, int value, int icon = 0);
 // 星の数の文字(小数の記号 +/- 付き。icon は SongEntry::level_icon)
 const char* ui_level_suffix(int icon);

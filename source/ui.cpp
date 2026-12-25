@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "audio.h"
 #include "draw.h"
 #include <math.h>
 
@@ -23,6 +24,17 @@ void ui_background(float w, float h) {
 	draw_circle(w - 40, h - 30, 80, 0xFFFFFF, 0.025f);
 }
 
+float ui_app_name(float x, float y, float size, int align) {
+	float w, w2, h;
+	text_size(APP_NAME, size, &w, &h);
+	text_size("2", size, &w2, &h);
+	if (align == ALIGN_CENTER) x -= w / 2;
+	else if (align == ALIGN_RIGHT) x -= w;
+	draw_text(x, y, size, UI_TEXT, "TJAPlayer for 3DS");
+	draw_text(x + w - w2, y, size, UI_TITLE2, "2");
+	return w;
+}
+
 void ui_header(float w, const char* title, const char* right) {
 
 	draw_rect(0, 0, w, 24, 0x000000, 0.35f);
@@ -30,6 +42,7 @@ void ui_header(float w, const char* title, const char* right) {
 	draw_circle(13, 12, 6.5f, 0xFFFFFF);
 	draw_circle(13, 12, 4.5f, UI_ACCENT);
 	if (title) draw_text(25, 4, 0.5f, UI_TEXT, title);
+	else ui_app_name(25, 4, 0.5f);
 	if (right) draw_text(w - 8, 5, 0.45f, UI_TEXT_SUB, right, ALIGN_RIGHT);
 }
 
@@ -57,11 +70,35 @@ bool ui_button(float x, float y, float w, float h, const char* label, bool selec
 	float tw, th;
 	text_size(label, size, &tw, &th);
 	draw_text_fit(x + w / 2, y + (h - th) / 2, size, selected ? UI_TEXT : 0xD8DCF0, label, w - 8, ALIGN_CENTER);
-	return (kDown & KEY_TOUCH) && hit_rect(tp, x, y, w, h);
+	bool hit = (kDown & KEY_TOUCH) && hit_rect(tp, x, y, w, h);
+	if (hit) se_play(SOUND_CLICK);	// ボタンを触った音(カチッ)
+	return hit;
+}
+
+void ui_heart(float cx, float cy, float r, int color) {
+	// ふちをなめらかにした絵に色を付けて描く(小さい図形で組むと、肩に角が出たり左右の形が違って見えたりする)
+	const C2D_Image& img = g_sprites[r < 5.5f ? SPRITE_UI_HEART : SPRITE_UI_HEART_L].image;
+	C2D_ImageTint tint;
+	C2D_PlainImageTint(&tint, color_rgb(color), 1.0f);
+	C2D_DrawImageAt(img, floorf(cx - img.subtex->width * 0.5f + 0.5f), floorf(cy - img.subtex->height * 0.5f + 0.5f), 0.0f, &tint, 1.0f, 1.0f);
 }
 
 void ui_star(float cx, float cy, float r, int color) {
 
+	// 小さい星は三角形で描くとふちがぎざぎざでつぶれて見えるので、ふちをなめらかにした画像に色を付けて描く。
+	// 位置のずれで形が変わらないよう、ドットにそろえる(どの行も同じ形になる)
+	cx = floorf(cx + 0.5f);
+	cy = floorf(cy + 0.5f);
+	if (r < 9.0f) {
+		const C2D_Image& img = g_sprites[SPRITE_UI_STAR].image;
+		float s = r / 5.4f;
+		if (s > 0.9f && s < 1.1f) s = 1.0f;	// 等倍に近ければ等倍(ぼやけない)
+		float w = img.subtex->width * s, h = img.subtex->height * s;
+		C2D_ImageTint tint;
+		C2D_PlainImageTint(&tint, color_rgb(color), 1.0f);
+		C2D_DrawImageAt(img, floorf(cx - w * 0.5f + 0.5f), floorf(cy - h * 0.5f + 0.5f), 0.0f, &tint, s, s);
+		return;
+	}
 	u32 c = color_rgb(color);
 	float px[10], py[10];
 	for (int i = 0; i < 10; i++) {
@@ -110,7 +147,7 @@ void ui_crown(float cx, float cy, float s, int kind) {
 			C2D_DrawRectangle(l, band - s * 0.05f, 0.0f, (r - l) / 2, bottom - band + s * 0.05f, c0, c1, c0, c1);
 			C2D_DrawRectangle(cx, band - s * 0.05f, 0.0f, (r - l) / 2, bottom - band + s * 0.05f, c1, c2, c1, c2);
 		}
-		else C2D_DrawRectangle(l, band - s * 0.05f - (pass == 0 ? 0 : 0), 0.0f, r - l, bottom - band + s * 0.05f + g, cb, cb, cb, cb);
+		else C2D_DrawRectangle(l, band - s * 0.05f, 0.0f, r - l, bottom - band + s * 0.05f + g, cb, cb, cb, cb);
 	}
 	// 山の先の玉
 	draw_circle(cx - s * 0.62f, top, s * 0.17f, 0xFFFFFF);
@@ -132,6 +169,20 @@ float ui_star_number(float right, float y, float size, int color, int value, int
 	draw_text(right, y, size, color, buf, ALIGN_RIGHT);
 	ui_star(right - w - sr - 1, y + h / 2, sr, color);
 	return w + sr * 2 + 1;
+}
+
+float ui_star_number_fixed(float right, float y, float size, int color, int value, int icon) {
+
+	char buf[16];
+	snprintf(buf, sizeof(buf), "%d%s", value, ui_level_suffix(icon));
+	float w, h, mw, mh;
+	text_size(buf, size, &w, &h);
+	text_size("10+", size, &mw, &mh);
+	if (w > mw) mw = w;		// 3 桁などは、その分だけ左へ
+	float sr = size * 11;
+	draw_text(right - mw, y, size, color, buf, ALIGN_LEFT);
+	ui_star(right - mw - sr - 1, y + h / 2, sr, color);
+	return mw + sr * 2 + 1;
 }
 
 void ui_hints(float x, float y, const char* const* keys, const char* const* labels, int n, float max_w) {

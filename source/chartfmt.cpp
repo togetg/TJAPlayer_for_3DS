@@ -38,9 +38,7 @@ static std::string base_no_ext(const std::string& file) {
 static json_t* load_json(const std::string& path) {
 	std::string raw;
 	if (!read_whole_file(path, raw, MAX_JSON_SIZE)) return NULL;
-	size_t skip = (raw.size() >= 3 && (unsigned char)raw[0] == 0xEF && (unsigned char)raw[1] == 0xBB && (unsigned char)raw[2] == 0xBF) ? 3 : 0;
-	json_error_t err;
-	json_t* root = json_loadb(raw.data() + skip, raw.size() - skip, 0, &err);
+	json_t* root = json_parse_safe(raw);
 	if (root && !json_is_object(root)) { json_decref(root); root = NULL; }
 	return root;
 }

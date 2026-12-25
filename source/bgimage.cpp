@@ -114,3 +114,17 @@ void bgimage_draw(float alpha) {
 	C2D_AlphaImageTint(&tint, alpha);
 	C2D_DrawImageAt(im, 0, 0, 0.0f, alpha < 1.0f ? &tint : NULL, 1.0f, 1.0f);
 }
+
+unsigned char* image_load_rgba(const char* path, int* w, int* h) {
+	int comp;
+	return stbi_load(path, w, h, &comp, 4);
+}
+
+bool image_size(const char* path, int* w, int* h) {
+	int comp;
+	return stbi_info(path, w, h, &comp) != 0;
+}
+
+void image_free(unsigned char* p) {
+	if (p) stbi_image_free(p);
+}

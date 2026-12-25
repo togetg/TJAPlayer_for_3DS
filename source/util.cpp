@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <vector>
 #include <sys/stat.h>
+#include <jansson.h>
 
 #ifdef TJA_SELFTEST
 #include <3ds.h>
@@ -254,6 +255,32 @@ int parse_int(const std::string& s, int def) {
 	if (v > 100000000L) v = 100000000L;
 	if (v < -100000000L) v = -100000000L;
 	return (int)v;
+}
+
+#define JSON_DEPTH_MAX 32
+json_t* json_parse_safe(const std::string& raw) {
+
+	const size_t skip = raw.compare(0, 3, "\xEF\xBB\xBF") == 0 ? 3 : 0;
+	int depth = 0;
+	bool str = false;
+	for (size_t i = skip; i < raw.size(); i++) {
+		const char c = raw[i];
+		if (str) {
+			if (c == '\\') i++;
+			else if (c == '"') str = false;
+		}
+		else if (c == '"') str = true;
+		else if (c == '[' || c == '{') { if (++depth > JSON_DEPTH_MAX) return NULL; }
+		else if (c == ']' || c == '}') depth--;
+	}
+	json_error_t err;
+	return json_loadb(raw.data() + skip, raw.size() - skip, 0, &err);
+}
+
+void keep_backup(const std::string& path) {
+	const std::string bak = path + ".bak";
+	remove(bak.c_str());
+	rename(path.c_str(), bak.c_str());
 }
 
 std::string path_join(const std::string& dir, const std::string& name) {

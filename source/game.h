@@ -39,3 +39,9 @@ void game_get_result(GameResult* r);
 void game_draw_result();
 // リザルト画面に出す王冠と記録更新(saved: 記録したか。オートでは記録しない)
 void game_set_result_info(int crown, bool new_record, bool saved);
+
+// れんしゅう(とくしゅ)
+bool game_is_practice();
+// ポーズ中の下画面。戻り値 0: 再開 1: はじめから 2: 曲選択へ -1: なし
+int game_practice_window(const touchPosition& tp, u32 kDown, u32 kRepeat);
+void game_practice_prepare_resume();	// 再開の前(カウントダウンの前)に呼ぶ

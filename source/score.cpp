@@ -22,7 +22,7 @@ static void read_lines(const std::string& path, std::vector<std::string>& lines)
 	lines.clear();
 	std::string raw;
 	if (!read_whole_file(path, raw, 1024 * 1024)) return;
-	size_t p = 0;
+	size_t p = raw.compare(0, 3, "\xEF\xBB\xBF") == 0 ? 3 : 0;	// BOM
 	while (p < raw.size()) {
 		size_t e = raw.find('\n', p);
 		if (e == std::string::npos) e = raw.size();
@@ -65,6 +65,13 @@ static long long get_int(const std::vector<std::string>& lines, const char* sect
 	std::string v;
 	if (find_key(lines, section, key, &v) < 0) return def;
 	return strtoll(v.c_str(), NULL, 10);
+}
+
+// 範囲の外の値(手で書き換えたなど)は 0 とみなす。そのまま使うと、以後の記録が残らなくなる
+#define HISCORE_LIMIT 999999999LL
+static long long get_range(const std::vector<std::string>& lines, const char* section, const char* key, long long max) {
+	const long long v = get_int(lines, section, key, 0);
+	return v >= 0 && v <= max ? v : 0;
 }
 
 static void set_value(std::vector<std::string>& lines, const char* section, const char* key, const std::string& value) {
@@ -129,10 +136,9 @@ static void load_score(const SongEntry& s, SongScore& sc) {
 	for (int c = 0; c < COURSE_NUM; c++) {
 		char k[16];
 		snprintf(k, sizeof(k), "HiScore%d", c + 1);
-		sc.hiscore[c] = (int)get_int(lines, "HiScore.Drums", k, 0);
+		sc.hiscore[c] = (int)get_range(lines, "HiScore.Drums", k, HISCORE_LIMIT);
 		snprintf(k, sizeof(k), "Crown%d", c + 1);
-		int cr = (int)get_int(lines, "HiScore.Drums", k, 0);
-		sc.crown[c] = (cr >= CROWN_NONE && cr <= CROWN_DONDAFULL) ? cr : CROWN_NONE;
+		sc.crown[c] = (int)get_range(lines, "HiScore.Drums", k, CROWN_DONDAFULL);
 	}
 }
 
@@ -191,10 +197,13 @@ static void loader_thread(void*) {
 	}
 }
 
+static bool g_loader_enabled = true;
+void score_enable_loader(bool on) { g_loader_enabled = on; }
+
 void score_start_loader() {
 
 	score_stop_loader();
-	if (g_scores.empty()) return;
+	if (g_scores.empty() || !g_loader_enabled) return;
 	g_loader_quit = false;
 	s32 prio = 0x30;
 	svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
@@ -233,18 +242,19 @@ bool score_record(int song_id, int course, const GameResult& r) {
 
 	if (song_id < 0 || song_id >= (int)g_songs.size() || course < 0 || course >= COURSE_NUM) return false;
 	const SongEntry& s = g_songs[song_id];
-	std::string path = score_path(s);
+	std::string path = score_path(s), raw;
 	std::vector<std::string> lines;
 	read_lines(path, lines);
+	const bool unreadable = lines.empty() && file_exists(path) && !read_whole_file(path, raw, 1024 * 1024);	// あるのに読めない時は上書きしない(前の記録を消さない)
 
 	const char* F = "File";
 	const char* H = "HiScore.Drums";
 	if (find_key(lines, F, "Title", NULL) < 0) set_value(lines, F, "Title", utf8_to_sjis(s.title));
-	set_int(lines, F, "PlayCountDrums", get_int(lines, F, "PlayCountDrums", 0) + 1);
-	if (r.cleared) set_int(lines, F, "ClearCountDrums", get_int(lines, F, "ClearCountDrums", 0) + 1);
+	set_int(lines, F, "PlayCountDrums", get_range(lines, F, "PlayCountDrums", HISCORE_LIMIT) + 1);
+	if (r.cleared) set_int(lines, F, "ClearCountDrums", get_range(lines, F, "ClearCountDrums", HISCORE_LIMIT) + 1);
 
 	// その曲で一番良かった演奏の詳細(TJAPlayer3 と同じく、コースによらず1つ)
-	if (r.score > get_int(lines, H, "Score", 0)) {
+	if (r.score > get_range(lines, H, "Score", HISCORE_LIMIT)) {
 		set_int(lines, H, "Score", r.score);
 		set_int(lines, H, "Perfect", r.perfect);
 		set_int(lines, H, "Great", 0);
@@ -257,16 +267,16 @@ bool score_record(int song_id, int course, const GameResult& r) {
 
 	char k[16];
 	snprintf(k, sizeof(k), "HiScore%d", course + 1);
-	long long old_hi = get_int(lines, H, k, 0);
+	long long old_hi = get_range(lines, H, k, HISCORE_LIMIT);
 	bool new_record = r.score > old_hi;
 	if (new_record) set_int(lines, H, k, r.score);
 
 	int crown = score_crown_of(r);
 	snprintf(k, sizeof(k), "Crown%d", course + 1);
-	long long old_crown = get_int(lines, H, k, 0);
+	long long old_crown = get_range(lines, H, k, CROWN_DONDAFULL);
 	if (crown > old_crown) set_int(lines, H, k, crown);
 
-	write_lines(path, lines);
+	if (!unreadable) write_lines(path, lines);
 
 	// 表示用の記録も更新
 	if (song_id < (int)g_scores.size()) {

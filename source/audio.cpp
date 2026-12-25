@@ -3,6 +3,8 @@
 #include "dr_mp3.h"
 #include "dr_wav.h"
 #include "dr_flac.h"
+#include <vector>
+#include <string>
 
 #define MUSIC_CHANNEL   8
 // 効果音は 1つの音に複数のチャンネル(声)を持ち、順番に使う。前の音を止めずに次の音をすぐ鳴らせる
@@ -106,6 +108,109 @@ static long mp3_estimate_offset(FILE* fp, double start_sec) {
 	return -1;
 }
 
+// 概算では VBR の曲などで数秒ずれることもあるので、練習モードなど譜面と合わせる時は、フレームの頭の位置を
+// 数えて正確な位置から始める。位置の表は最後に使った 1 曲分を覚えておく(1 回目だけ、始める所までファイルを読む)
+struct Mp3Index {
+	std::string path;
+	long size;
+	u32 delay;			// 曲の始めに捨てる長さ(エンコーダーの遅れ)。頭から流す時は drmp3 が捨てる
+	u32 rate, spf;		// 1 フレームの長さ
+	std::vector<u32> off;	// フレームの頭のファイル内の位置
+	long next;			// 次に調べる位置
+	bool end;			// 最後まで数えた
+};
+static Mp3Index g_mp3_index;
+
+// b から始まる 4 バイトが、同じ種類の Layer III のフレームの頭ならその長さ。違えば 0
+static u32 mp3_frame_bytes(const u8* b, u32 rate) {
+	static const u16 br1[16] = { 0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0 };
+	static const u16 br2[16] = { 0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0 };
+	static const int sr[3] = { 44100, 48000, 32000 };
+	if (b[0] != 0xFF || (b[1] & 0xE0) != 0xE0) return 0;
+	const int ver = (b[1] >> 3) & 3, bri = b[2] >> 4, sri = (b[2] >> 2) & 3;
+	if (ver == 1 || ((b[1] >> 1) & 3) != 1 || bri == 0 || bri == 15 || sri == 3) return 0;
+	const u32 r = sr[sri] >> (ver == 3 ? 0 : ver == 2 ? 1 : 2);
+	if (r != rate) return 0;
+	return (ver == 3 ? 144000u * br1[bri] : 72000u * br2[bri]) / r + ((b[2] >> 1) & 1);
+}
+
+// want 番目のフレームまで数える
+static void mp3_index_scan(FILE* fp, u32 want) {
+	Mp3Index& x = g_mp3_index;
+	static u8 buf[32 * 1024];
+	long base = 0, len = 0;		// buf に入っている範囲
+	long pos = x.next;
+	int junk = 0;
+	while (!x.end && x.off.size() <= want) {
+		if (pos + 4 > base + len || pos < base) {
+			base = pos;
+			len = fseek(fp, pos, SEEK_SET) == 0 ? (long)fread(buf, 1, sizeof(buf), fp) : 0;
+			if (len < 4) { x.end = true; break; }
+		}
+		const u32 n = mp3_frame_bytes(buf + (pos - base), x.rate);
+		if (n == 0) {	// フレームでない所(曲の後ろのタグなど)は 1 バイトずつ飛ばして探す
+			pos++;
+			if (++junk > 256 * 1024) x.end = true;
+			continue;
+		}
+		if (pos + (long)n > x.size) { x.end = true; break; }	// 途中で切れている
+		junk = 0;
+		x.off.push_back((u32)pos);
+		pos += n;
+	}
+	x.next = pos;
+}
+
+static bool mp3_open_exact(Decoder& d, const char* path, double start_sec) {
+
+	Mp3Index& x = g_mp3_index;
+	FILE* fp = fopen(path, "rb");
+	if (fp == NULL) return false;
+	fseek(fp, 0, SEEK_END);
+	const long size = ftell(fp);
+	if (x.path != path || x.size != size) {
+		x.path.clear();
+		x.off.clear();
+		if (!drmp3_init_file(&d.mp3, path, NULL)) { fclose(fp); return false; }
+		x.delay = d.mp3.delayInPCMFrames;
+		x.rate = d.mp3.sampleRate;
+		x.spf = d.mp3.sampleRate >= 32000 ? 1152 : 576;
+		x.next = (long)d.mp3.streamStartOffset;	// ID3 と Xing / Info のフレームの後ろ
+		x.size = size;
+		x.end = false;
+		drmp3_uninit(&d.mp3);
+		x.path = path;
+	}
+	const u64 raw = (u64)(start_sec * x.rate + 0.5) + x.delay;	// 捨てる分も含めて、頭から何サンプル目か
+	const u32 want = (u32)(raw / x.spf);
+	mp3_index_scan(fp, want);
+	const u32 n = (u32)x.off.size();
+	if (n < 2) { fclose(fp); return false; }
+	// 前のフレームに置かれたデータも使うので、少し前からデコードして捨てる
+	u32 first = want < n ? want : n - 1;
+	first = first > 12 ? first - 12 : 0;
+	d.mp3_fp = fp;
+	d.mp3_base = (long)x.off[first];
+	fseek(fp, d.mp3_base, SEEK_SET);
+	if (!drmp3_init(&d.mp3, mp3w_read, mp3w_seek, mp3w_tell, NULL, &d, NULL)) {
+		fclose(fp);
+		d.mp3_fp = NULL;
+		return false;
+	}
+	// 始めの何フレームかは、前のデータが足りずに飛ばされる。今デコードされているのが何番目かは、読み終えた位置でわかる
+	const u32 used = (u32)(d.mp3_base + (long)(d.mp3.streamCursor - d.mp3.dataSize));
+	u32 k = first;
+	while (k + 1 < n && x.off[k + 1] < used) k++;
+	u64 skip = raw > (u64)k * x.spf ? raw - (u64)k * x.spf : 0;
+	static int16_t tmp[1152 * 2];
+	while (skip > 0) {	// 曲の終わりより後ろなら、最後まで捨てて無音になる
+		const u64 r = drmp3_read_pcm_frames_s16(&d.mp3, skip < 1152 ? skip : 1152, tmp);
+		if (r == 0) break;
+		skip -= r;
+	}
+	return true;
+}
+
 static bool mp3_open_at(Decoder& d, const char* path, double start_sec) {
 
 	d.mp3_fp = fopen(path, "rb");
@@ -155,7 +260,8 @@ static void dec_close(Decoder& d) {
 }
 
 // 戻り値: MUSIC_OK / MUSIC_NOT_FOUND / MUSIC_NOT_OGG(未対応・壊れている)
-static int dec_open(Decoder& d, const char* path, double start_sec = 0) {
+// exact = false: MP3 は概算の位置から(選曲画面の試聴用。すぐ始められる)
+static int dec_open(Decoder& d, const char* path, double start_sec = 0, bool exact = true) {
 
 	d.kind = DEC_NONE;
 	d.flac = NULL;
@@ -179,7 +285,7 @@ static int dec_open(Decoder& d, const char* path, double start_sec = 0) {
 		break;
 	}
 	case DEC_MP3:
-		if (start_sec > 0 && mp3_open_at(d, path, start_sec)) start_sec = 0;	// 位置は開いた時点で合っている
+		if (start_sec > 0 && ((exact && mp3_open_exact(d, path, start_sec)) || mp3_open_at(d, path, start_sec))) start_sec = 0;	// 位置は開いた時点で合っている
 		else if (!drmp3_init_file(&d.mp3, path, NULL)) return MUSIC_NOT_OGG;
 		d.kind = DEC_MP3;
 		d.channels = (int)d.mp3.channels;
@@ -345,7 +451,98 @@ static void setup_se_channel(int id) {
 
 static s32 g_main_prio = 0x30;	// メインスレッドの優先度(再生スレッドはこれより少し高くする)
 
-bool audio_init() {
+// 効果音を読む。external なら、TJAP と同じ形式で sdmc:/tjafiles/theme2/ の
+// don.ogg / ka.ogg / balloonbreak.ogg / failed.ogg / dendenbreak.ogg を使う(無いものは本体の音)。
+// このアプリだけの音も、同じフォルダに同じ名前(countdown.ogg など)で置けば差し替わる
+#define SE_THEME_DIR "sdmc:/tjafiles/theme2/"
+static const char* g_theme_loaded[SOUND_NUM];	// 差し替えで読めたファイル名
+static int g_theme_loaded_n = 0;
+
+static std::string g_tone_dir;	// 音色のフォルダ("" = 選んでいない)
+static bool g_tone_ok = false;	// 音色の音を 1 つでも読めた
+static bool g_se_external = false;
+
+// from <= i < to の音を読む
+static void load_se_range(bool external, int from, int to) {
+	struct { const char* romfs; const char* theme; } f[SOUND_NUM] = {
+		{ "romfs:/don.ogg", "don.ogg" }, { "romfs:/katsu.ogg", "ka.ogg" }, { "romfs:/balloonbreak.ogg", "balloonbreak.ogg" },
+		{ "romfs:/countdown.ogg", "countdown.ogg" }, { "romfs:/kusu_fast.ogg", "kusu_fast.ogg" }, { "romfs:/kusu_slow.ogg", "kusu_slow.ogg" },
+		{ "romfs:/kusu_bad.ogg", "kusu_bad.ogg" }, { "romfs:/bomb.ogg", "bomb.ogg" }, { "romfs:/end_clear.ogg", "end_clear.ogg" },
+		{ "romfs:/end_fullcombo.ogg", "end_fullcombo.ogg" }, { "romfs:/end_failed.ogg", "end_failed.ogg" },
+		{ "romfs:/click.ogg", "click.ogg" },
+		{ NULL, "failed.ogg" }, { NULL, "dendenbreak.ogg" },
+	};
+	for (int i = from; i < to; i++) {
+		bool ok = false;
+		if (!g_tone_dir.empty() && (i == SOUND_DON || i == SOUND_KATSU)) {	// 音色は差し替えより優先
+			ok = load_se((g_tone_dir + f[i].theme).c_str(), g_se[i]);
+			if (ok) g_tone_ok = true;
+		}
+		if (!ok && external) {
+			char path[96];
+			snprintf(path, sizeof(path), SE_THEME_DIR "%s", f[i].theme);
+			ok = load_se(path, g_se[i]);
+			if (ok) g_theme_loaded[g_theme_loaded_n++] = f[i].theme;	// 文字列は表の中のものなので消えない
+		}
+		if (!ok) {
+			if (f[i].romfs) load_se(f[i].romfs, g_se[i]);
+			else memset(&g_se[i], 0, sizeof(g_se[i]));
+		}
+	}
+	assign_se_channels();	// load_se が中身を消すので、読んだ後に決める
+	for (int i = from; i < to; i++) if (g_se[i].data != NULL) setup_se_channel(i);
+}
+
+static void load_all_se(bool external) {
+	g_se_external = external;
+	g_theme_loaded_n = 0;
+	g_tone_ok = false;
+	load_se_range(external, 0, SOUND_NUM);
+}
+
+static void free_se_range(int from, int to) {
+	for (int i = from; i < to; i++)
+		for (int v = 0; v < g_se[i].voices; v++) ndspChnWaveBufClear(g_se[i].ch[v]);
+	svcSleepThread(20 * 1000 * 1000LL);	// DSP が使い終わるのを待つ
+	for (int i = from; i < to; i++) {
+		if (g_se[i].data != NULL) linearFree(g_se[i].data);
+		g_se[i].data = NULL;
+	}
+}
+
+void audio_reload_se(bool external_se) {
+	if (!g_dsp_ok) return;
+	free_se_range(0, SOUND_NUM);
+	load_all_se(external_se);
+}
+
+bool audio_set_tone(const std::string& dir) {
+	if (dir == g_tone_dir) return g_tone_ok;
+	g_tone_dir = dir;
+	g_tone_ok = false;
+	if (!g_dsp_ok) return true;	// audio_init で読む
+	free_se_range(SOUND_DON, SOUND_KATSU + 1);
+	const int n = g_theme_loaded_n;	// 差し替えで読めたファイル名の一覧は変えない
+	g_theme_loaded_n = 0;
+	const char* keep[SOUND_NUM];
+	memcpy(keep, g_theme_loaded, sizeof(keep));
+	load_se_range(g_se_external, SOUND_DON, SOUND_KATSU + 1);
+	memcpy(g_theme_loaded, keep, sizeof(keep));
+	g_theme_loaded_n = n;
+	return g_tone_ok;
+}
+
+int se_theme_loaded(const char** names, int max) {
+	int n = g_theme_loaded_n < max ? g_theme_loaded_n : max;
+	for (int i = 0; i < n; i++) names[i] = g_theme_loaded[i];
+	return g_theme_loaded_n;
+}
+
+bool se_loaded(int id) {
+	return g_dsp_ok && id >= 0 && id < SOUND_NUM && g_se[id].data != NULL;
+}
+
+bool audio_init(bool external_se) {
 
 	svcGetThreadPriority(&g_main_prio, CUR_THREAD_HANDLE);
 	g_dsp_ok = R_SUCCEEDED(ndspInit());
@@ -354,12 +551,7 @@ bool audio_init() {
 	ndspSetOutputMode(NDSP_OUTPUT_STEREO);
 	ndspSetMasterVol(1.0f);
 
-	const char* files[SOUND_NUM] = { "romfs:/don.ogg", "romfs:/katsu.ogg", "romfs:/balloonbreak.ogg", "romfs:/countdown.wav",
-		"romfs:/kusu_fast.wav", "romfs:/kusu_slow.wav", "romfs:/kusu_bad.wav", "romfs:/bomb.wav",
-		"romfs:/end_clear.wav", "romfs:/end_fullcombo.wav", "romfs:/end_failed.wav" };
-	for (int i = 0; i < SOUND_NUM; i++) load_se(files[i], g_se[i]);
-	assign_se_channels();	// load_se が中身を消すので、読んだ後に決める
-	for (int i = 0; i < SOUND_NUM; i++) if (g_se[i].data != NULL) setup_se_channel(i);
+	load_all_se(external_se);
 
 	return true;
 }
@@ -421,6 +613,7 @@ struct MusicStream {
 	LightLock lock;
 };
 static MusicStream g_music;
+static float g_music_speed = 1.0f;
 static bool g_music_lock_init = false;
 
 // 1バッファ分デコードする。戻り値はフレーム数(0 = 終端)
@@ -533,7 +726,7 @@ int music_check_file(const std::string& path) {
 	return r;
 }
 
-int music_open(const std::string& path, int buffer_samples, float volume, double start_sec) {
+int music_open(const std::string& path, int buffer_samples, float volume, double start_sec, bool exact) {
 
 	music_close();
 	if (!g_dsp_ok) return MUSIC_NO_DSP;
@@ -544,7 +737,7 @@ int music_open(const std::string& path, int buffer_samples, float volume, double
 		g_music_lock_init = true;
 	}
 
-	int r = dec_open(m.dec, path.c_str(), start_sec);
+	int r = dec_open(m.dec, path.c_str(), start_sec, exact);
 	if (r != MUSIC_OK) return r;
 	m.thread = NULL;
 	for (int i = 0; i < MUSIC_NBUF; i++) m.data[i] = NULL;
@@ -582,7 +775,7 @@ int music_open(const std::string& path, int buffer_samples, float volume, double
 	ndspChnWaveBufClear(MUSIC_CHANNEL);
 	ndspChnReset(MUSIC_CHANNEL);
 	ndspChnSetInterp(MUSIC_CHANNEL, NDSP_INTERP_POLYPHASE);
-	ndspChnSetRate(MUSIC_CHANNEL, (float)m.rate);
+	ndspChnSetRate(MUSIC_CHANNEL, (float)m.rate * g_music_speed);
 	ndspChnSetFormat(MUSIC_CHANNEL, m.channels == 2 ? NDSP_FORMAT_STEREO_PCM16 : NDSP_FORMAT_MONO_PCM16);
 	ndspChnSetMix(MUSIC_CHANNEL, mix);
 	ndspChnSetPaused(MUSIC_CHANNEL, true);
@@ -608,6 +801,14 @@ void music_start() {
 	if (!g_music.open || g_music.started) return;
 	g_music.started = true;
 	ndspChnSetPaused(MUSIC_CHANNEL, false);
+}
+
+void music_set_speed(float speed) {
+
+	if (speed < 0.25f) speed = 0.25f;
+	if (speed > 4.0f) speed = 4.0f;
+	g_music_speed = speed;
+	if (g_music.open) ndspChnSetRate(MUSIC_CHANNEL, (float)g_music.rate * speed);
 }
 
 void music_set_paused(bool paused) {
@@ -704,13 +905,7 @@ void audio_exit() {
 	music_close();
 	if (!g_dsp_ok) return;
 
-	for (int i = 0; i < SOUND_NUM; i++)
-		for (int v = 0; v < g_se[i].voices; v++) ndspChnWaveBufClear(g_se[i].ch[v]);
-	svcSleepThread(20 * 1000 * 1000LL);
-	for (int i = 0; i < SOUND_NUM; i++) {
-		if (g_se[i].data != NULL) linearFree(g_se[i].data);
-		g_se[i].data = NULL;
-	}
+	free_se_range(0, SOUND_NUM);
 	ndspExit();
 	g_dsp_ok = false;
 }
@@ -738,5 +933,29 @@ void audio_bench(const char* path, const char* dump, FILE* log, double start_sec
 	fprintf(log, "BENCH %s kind=%d ch=%d rate=%u frames=%llu open=%.3f decode=%.3f (%.1f%% of realtime)\n",
 		path, d.kind, d.channels, (unsigned)d.rate, (unsigned long long)total, t1 - t0, t2 - t1, (t2 - t1) / ((double)total / d.rate) * 100.0);
 	dec_close(d);
+}
+#endif
+
+#ifdef TJA_DEMO
+#include "demo.h"
+static SoundEffect g_tone_bank[DEMO_BANK][2];
+void audio_demo_load(int slot, const std::string& dir) {
+	static const char* const F[2] = { "don.ogg", "ka.ogg" };
+	if (!g_dsp_ok) return;
+	for (int i = 0; i < 2; i++) {
+		g_tone_bank[0][i] = g_se[SOUND_DON + i];
+		if (g_tone_bank[slot][i].data == NULL) load_se((dir + F[i]).c_str(), g_tone_bank[slot][i]);
+	}
+}
+void audio_demo_set(int slot) {
+	if (!g_dsp_ok) return;
+	for (int i = 0; i < 2; i++) {
+		const SoundEffect& b = g_tone_bank[slot][i];
+		SoundEffect& s = g_se[SOUND_DON + i];
+		if (b.data == NULL || s.data == b.data) continue;
+		for (int v = 0; v < s.voices; v++) ndspChnWaveBufClear(s.ch[v]);
+		s.data = b.data; s.frames = b.frames; s.rate = b.rate; s.channels = b.channels;
+		setup_se_channel(SOUND_DON + i);
+	}
 }
 #endif
