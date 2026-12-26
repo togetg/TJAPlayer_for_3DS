@@ -1,0 +1,18 @@
+--atlas -f rgba8888 -z auto
+tower/floor0.png
+tower/floor1.png
+tower/top.png
+tower/plaque.png
+tower/stone.png
+tower/mountain.png
+tower/town.png
+tower/cloud0.png
+tower/cloud1.png
+tower/sea.png
+tower/sun.png
+tower/moon.png
+tower/climb0.png
+tower/climb1.png
+tower/climb2.png
+tower/hill.png
+tower/floor2.png
