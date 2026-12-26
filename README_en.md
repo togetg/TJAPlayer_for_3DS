@@ -43,6 +43,11 @@ A rhythm game for the 3DS that plays [TJA files](https://iepiweidieng.github.io/
 Choose either the CIA version or the 3DSX version.
 
 - **CIA version**: Install `TJAPlayer_for_3DS_2.cia` with [FBI](https://github.com/Steveice10/FBI/releases/tag/2.6.1) or a similar tool. You can then launch it from the HOME Menu.
+
+  You can also install the latest version directly by scanning this QR code in FBI with "Remote Install" > "Scan QR Code".
+
+  <img src="docs/images/qr_cia.png" alt="QR code for the CIA version" width="180">
+
 - **3DSX version**: Put `TJAPlayer_for_3DS_2.3dsx` in the `3ds` folder on the SD card and launch it from the Homebrew Launcher.
 
 If there is no sound, run [DSP1](https://github.com/zoogie/DSP1/releases) once.
