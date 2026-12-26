@@ -1,0 +1,2 @@
+name_ja ウッドブロック
+name_en Wood Block

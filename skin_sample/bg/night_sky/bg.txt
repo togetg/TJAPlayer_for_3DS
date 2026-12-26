@@ -1,0 +1,3 @@
+name_ja 見本背景
+name_en Sample Background
+up_scroll 20

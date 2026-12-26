@@ -1,0 +1,22 @@
+# キャラクターのスキンの見本。character.png は 128×112 のマスが 4 列 × 2 段
+#   0 ふだん1  1 ふだん2  2 不可1  3 不可2
+#   4 右手上げ 5 左手上げ 6 ジャンプ 7 しゃがむ
+name_ja 見本キャラクター
+name_en Sample Character
+image character.png
+grid 128 112
+# 1 拍を 4 コマに分ける
+beat 4
+# 足もと(マスの下の真ん中)を置く所
+pos normal 62 88
+pos balloon 62 140
+pos kusudama 70 226
+#    名前      位置     繰り返す コマ(マスの番号)
+anim normal    normal   1 0 0 1 1
+anim miss      normal   1 2 2 3 3
+anim gogo      normal   1 4 4 5 5
+anim combo     normal   0 7 6 6 6
+anim balloon   balloon  1 1 0
+anim balloon_ok balloon 0 6 6
+anim balloon_ng balloon 0 2 3 3
+anim kusudama  kusudama 1 4 5
