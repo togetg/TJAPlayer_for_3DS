@@ -42,8 +42,8 @@
 
 CIA 版と 3DSX 版のどちらかを選んでください。
 
-- **CIA 版**：`TJAPlayer_for_3DS.cia` を [FBI](https://github.com/Steveice10/FBI/releases/tag/2.6.1) などでインストールします。HOME メニューから起動できます。
-- **3DSX 版**：`TJAPlayer_for_3DS.3dsx` を SD カードの `3ds` フォルダに入れ、Homebrew Launcher から起動します。
+- **CIA 版**：`TJAPlayer_for_3DS_2.cia` を [FBI](https://github.com/Steveice10/FBI/releases/tag/2.6.1) などでインストールします。HOME メニューから起動できます。
+- **3DSX 版**：`TJAPlayer_for_3DS_2.3dsx` を SD カードの `3ds` フォルダに入れ、Homebrew Launcher から起動します。
 
 音が出ない場合は、[DSP1](https://github.com/zoogie/DSP1/releases) を一度起動してください。
 
