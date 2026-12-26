@@ -451,16 +451,13 @@ static void setup_se_channel(int id) {
 
 static s32 g_main_prio = 0x30;	// メインスレッドの優先度(再生スレッドはこれより少し高くする)
 
-// 効果音を読む。external なら、TJAP と同じ形式で sdmc:/tjafiles/theme2/ の
-// don.ogg / ka.ogg / balloonbreak.ogg / failed.ogg / dendenbreak.ogg を使う(無いものは本体の音)。
-// このアプリだけの音も、同じフォルダに同じ名前(countdown.ogg など)で置けば差し替わる
-#define SE_THEME_DIR "sdmc:/tjafiles/theme2/"
+// 効果音を読む。external なら sdmc:/tjafiles/theme2/se/ の balloonbreak.ogg・countdown.ogg などを使う(無いものは本体の音)。
+// ドン・カツは差し替えの対象にしない(音色 theme2/tone/<フォルダ>/ で変える)
 static const char* g_theme_loaded[SOUND_NUM];	// 差し替えで読めたファイル名
 static int g_theme_loaded_n = 0;
 
 static std::string g_tone_dir;	// 音色のフォルダ("" = 選んでいない)
 static bool g_tone_ok = false;	// 音色の音を 1 つでも読めた
-static bool g_se_external = false;
 
 // from <= i < to の音を読む
 static void load_se_range(bool external, int from, int to) {
@@ -474,11 +471,11 @@ static void load_se_range(bool external, int from, int to) {
 	};
 	for (int i = from; i < to; i++) {
 		bool ok = false;
-		if (!g_tone_dir.empty() && (i == SOUND_DON || i == SOUND_KATSU)) {	// 音色は差し替えより優先
+		if (!g_tone_dir.empty() && (i == SOUND_DON || i == SOUND_KATSU)) {
 			ok = load_se((g_tone_dir + f[i].theme).c_str(), g_se[i]);
 			if (ok) g_tone_ok = true;
 		}
-		if (!ok && external) {
+		if (external && i != SOUND_DON && i != SOUND_KATSU) {
 			char path[96];
 			snprintf(path, sizeof(path), SE_THEME_DIR "%s", f[i].theme);
 			ok = load_se(path, g_se[i]);
@@ -494,7 +491,6 @@ static void load_se_range(bool external, int from, int to) {
 }
 
 static void load_all_se(bool external) {
-	g_se_external = external;
 	g_theme_loaded_n = 0;
 	g_tone_ok = false;
 	load_se_range(external, 0, SOUND_NUM);
@@ -522,13 +518,7 @@ bool audio_set_tone(const std::string& dir) {
 	g_tone_ok = false;
 	if (!g_dsp_ok) return true;	// audio_init で読む
 	free_se_range(SOUND_DON, SOUND_KATSU + 1);
-	const int n = g_theme_loaded_n;	// 差し替えで読めたファイル名の一覧は変えない
-	g_theme_loaded_n = 0;
-	const char* keep[SOUND_NUM];
-	memcpy(keep, g_theme_loaded, sizeof(keep));
-	load_se_range(g_se_external, SOUND_DON, SOUND_KATSU + 1);
-	memcpy(g_theme_loaded, keep, sizeof(keep));
-	g_theme_loaded_n = n;
+	load_se_range(false, SOUND_DON, SOUND_KATSU + 1);
 	return g_tone_ok;
 }
 

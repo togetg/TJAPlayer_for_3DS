@@ -1408,7 +1408,7 @@ void option_draw(const touchPosition& tp, u32 kDown_in) {
 			if (t >= 0) g_opt.disp_key_guide = (t == 1);
 		}
 		skin_row(12, TEXT_TONE, SK_TONE, tp, kDown);	// 音色(ドン・カツの音)
-		{	// 効果音の差し替え(TJAP と同じ sdmc:/tjafiles/theme2/)。切り替えたらすぐ読み直す
+		{	// 効果音の差し替え(SE_THEME_DIR)。切り替えたらすぐ読み直す
 			const char* n[] = { tr(TEXT_OFF), tr(TEXT_ON) };
 			bool on[] = { !g_opt.exse, g_opt.exse };
 			t = row_choices(13, tr(TEXT_EXSE), n, on, 2, tp, kDown);
@@ -1419,7 +1419,7 @@ void option_draw(const touchPosition& tp, u32 kDown_in) {
 					const char* names[32];
 					int n = se_theme_loaded(names, 32);
 					std::string msg;
-					if (n == 0) msg = std::string(tr(TEXT_EXSE_NONE)) + "\nsdmc:/tjafiles/theme2/";
+					if (n == 0) msg = std::string(tr(TEXT_EXSE_NONE)) + "\n" SE_THEME_DIR;
 					else {
 						msg = tr(TEXT_EXSE_LOADED);
 						std::string line;	// ファイル名は、幅に収まるように折り返す

@@ -80,7 +80,7 @@ struct Options {
 	bool preview;		// 選曲画面で曲を流す
 	double song_speed;	// 曲のはやさ(0.5〜3.0。小数第三位まで)
 	bool disp_key_guide;	// 選曲画面の上画面の下に、ボタンの説明(操作ガイド)を出す
-	bool exse;			// 効果音の差し替え(TJAP と同じ "exse"。sdmc:/tjafiles/theme2/ の音を使う)
+	bool exse;			// 効果音の差し替え(sdmc:/tjafiles/theme2/se/ の音を使う)
 	bool resume_count;	// ポーズから再開する時に 3 秒のカウントダウンを入れる
 	bool disp_title;	// 演奏画面: 曲名・コースのパネル
 	bool title_top;		//   それを上(ゲージの上)に置く

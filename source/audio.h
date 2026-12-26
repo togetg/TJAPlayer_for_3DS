@@ -14,19 +14,20 @@ enum SOUND_KND {
 	SOUND_END_FULLCOMBO,
 	SOUND_END_FAILED,
 	SOUND_CLICK,		// 設定やボタンをタッチした音
-	SOUND_FAILED,		// 効果音の差し替え(TJAP と同じ)の failed.ogg: 段位道場の不合格・かんぺき/タイマーの失敗(無ければ鳴らさない)
+	SOUND_FAILED,		// 効果音の差し替えの failed.ogg: 段位道場の不合格・かんぺき/タイマーの失敗(無ければ鳴らさない)
 	SOUND_DENDENBREAK,	// 同じく dendenbreak.ogg: くす玉を割った(無ければ kusu_fast / kusu_slow)
 	SOUND_NUM,			// 効果音のチャンネルは 0..7(8 は曲)
 };
 
 // DSPの初期化と効果音の読み込み。DSPが使えない場合 false (以降の音声関数は何もしない)
+#define SE_THEME_DIR "sdmc:/tjafiles/theme2/se/"
 bool audio_init(bool external_se = false);
-// 効果音の差し替え(sdmc:/tjafiles/theme2/。TJAP と同じ形式)を切り替えて読み直す
+// 効果音の差し替え(sdmc:/tjafiles/theme2/se/。ドン・カツは対象外)を切り替えて読み直す
 void audio_reload_se(bool external_se);
 // 音色: dir(末尾は "/")の don.ogg / ka.ogg をドン・カツの音にする。"" なら戻す。無いファイルは元の音のまま
 // 戻り値は、どちらかの音を読めたか(今と同じ dir なら読み直さず、前の結果)
 bool audio_set_tone(const std::string& dir);
-// 直前の読み込みで sdmc:/tjafiles/theme2/ から読めたファイル名("/" の区切りなし、読んだ順)。無ければ 0 個
+// 直前の読み込みで sdmc:/tjafiles/theme2/se/ から読めたファイル名("/" の区切りなし、読んだ順)。無ければ 0 個
 int se_theme_loaded(const char** names, int max);
 bool se_loaded(int id);
 void audio_exit();
