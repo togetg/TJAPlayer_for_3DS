@@ -186,6 +186,8 @@ static double g_split_t = -100;
 static void endfx_load();
 static void kusu_sheet_load();
 static void kusu_sheet_free();
+static void tower_sheet_load();
+static void tower_sheet_free();
 
 // ---- 演出
 static int g_judge_kind;
@@ -1880,6 +1882,50 @@ static std::vector<DemoCmd> g_demo;
 static size_t g_demo_ptr = 0;
 static unsigned g_demo_spm = 0;	// 設定で選んでいたとくしゅ
 
+// 段位道場(1)・タワー(2)の画面を映す。0 で元に戻す。表示に使う値だけ差し替え、音源と譜面はそのまま
+static int g_demo_view = 0;
+static double g_demo_view_t = 0;
+static struct { int course; std::string title; std::vector<DanSong> dan; std::vector<DanExam> exams; bool disp_title; int seg, total, floor, floor_total; } g_demo_keep;
+static void demo_view(int v, double t) {
+	Chart& c = g_chart;
+	if (g_demo_view) {
+		c.course = g_demo_keep.course; c.title = g_demo_keep.title; c.dan = g_demo_keep.dan; c.exams = g_demo_keep.exams;
+		g_opt.disp_title = g_demo_keep.disp_title;
+		g_dan_seg = g_demo_keep.seg; g_dan_total = g_demo_keep.total;
+		g_floor = g_demo_keep.floor; g_floor_total = g_demo_keep.floor_total;
+		g_dan = g_tower = g_life_on = false;
+	}
+	g_demo_view = 0;
+	if (v != 1 && v != 2) return;
+	g_demo_keep = { c.course, c.title, c.dan, c.exams, g_opt.disp_title, g_dan_seg, g_dan_total, g_floor, g_floor_total };
+	g_demo_view = v;
+	g_demo_view_t = t;
+	if (v == 1) {
+		DanSong s = { c.title, c.subtitle.compare(0, 2, "--") ? c.subtitle : c.subtitle.substr(2), "", "", 0, 0, -100, -100 };
+		c.dan.assign(3, s);
+		c.dan[1].curtain_time = t; c.dan[1].start_time = t + 1.2;	// 曲の切り替わりの帯を少しだけ見せる
+		c.dan[2].curtain_time = c.dan[2].start_time = 1e9;
+		c.exams.clear();
+		c.exams.push_back({ EXAM_GAUGE, 70, 90, false, -1 });
+		c.exams.push_back({ EXAM_PERFECT, 570, 800, false, -1 });
+		c.exams.push_back({ EXAM_BAD, 10, 5, true, -1 });
+		memset(g_exam, 0, sizeof(g_exam));
+		c.course = COURSE_DAN;
+		c.title = tr(TEXT_DAN);
+		g_dan = true;
+		g_dan_seg = 2;		// 最後の曲にしておくと、音源を切り替えに行かない
+		g_dan_total = 100000;
+	}
+	else {
+		c.course = COURSE_TOWER;
+		g_tower = g_life_on = true;
+		g_life = g_life_max = 5;
+		g_floor_total = 100;
+		g_floor = 89;
+		g_opt.disp_title = false;	// 上に置いた曲名が塔の上に重なるので隠す
+	}
+}
+
 static void demo_set(const char* kind, int slot) {
 	if (slot < 0 || slot >= DEMO_BANK) return;
 	if (!strcmp(kind, "char")) { donchan_demo_set(slot); g_don_shot = -1; if (slot) don_shot("combo"); }
@@ -1901,6 +1947,7 @@ static void demo_read(const std::string& dir) {	// 設定のスキンを読ん�
 	g_demo_ptr = 0;
 	FILE* f = fopen(path_join(dir, "demo.txt").c_str(), "rb");
 	if (!f) return;
+	draw_demo_fonts();
 	char line[256];
 	while (fgets(line, sizeof(line), f)) {
 		line[strcspn(line, "\r\n")] = 0;
@@ -1955,6 +2002,7 @@ static void demo_reset() {	// 曲の始め
 	if (g_demo.empty()) return;
 	g_demo_ptr = 0;
 	g_spm = g_demo_spm;
+	demo_view(0, 0);
 	demo_home();
 }
 
@@ -1968,8 +2016,13 @@ static void demo_update(double t) {
 			if ((g_spm & TM) && (g_spm & TM) != (old & TM)) timed_reset();
 			if (!spm(SPECIAL_DYNAMIC_BEAT) && g_dyn != 1.0) { dyn_reset(); apply_speed(); }
 		}
+		else if (c.op == "view") demo_view((int)c.a, t);
 		else if (c.op == "dyn") { g_dyn = c.a; g_dyn_sec_t = t; apply_speed(); }
 		else demo_set(c.op.c_str(), (int)c.a);
+	}
+	if (g_demo_view == 2) {	// 0.345 秒(1 拍)ごとに 1 階。最上階で止まる
+		const int f = 89 + (int)((t - g_demo_view_t) / 0.3448);
+		if (f > g_floor && g_floor < g_floor_total) { g_floor++; g_floor_t = t; }
 	}
 }
 #endif
@@ -2576,6 +2629,10 @@ bool game_load_poll(int* result) {
 		bool kusu = g_dan;
 		for (const Note& n : g_chart.notes) if (n.type == NOTE_KUSUDAMA) { kusu = true; break; }
 		if (kusu) kusu_sheet_load();
+		if (g_chart.course == COURSE_TOWER) tower_sheet_load();
+#ifdef TJA_DEMO
+		if (!g_demo.empty()) tower_sheet_load();
+#endif
 		game_restart_clock();
 	}
 	return true;
@@ -2648,6 +2705,9 @@ void game_draw_loading() {
 void game_restart() {
 
 	if (!g_loaded) return;
+#ifdef TJA_DEMO
+	demo_view(0, 0);
+#endif
 #ifdef TJA_AUTOSTART
 	g_dbg_pass++;
 	if (FILE* f = fopen("sdmc:/tja_debug.txt", "a")) { fprintf(f, "RESTART pass=%d at t=%.3f\n", g_dbg_pass, g_now); fclose(f); }
@@ -2671,6 +2731,7 @@ void game_unload() {
 	se_set_volume(1.0f);
 	bgimage_free();
 	kusu_sheet_free();
+	tower_sheet_free();
 	g_chart = Chart();
 	g_tower = false;
 	g_life_on = false;
@@ -2703,7 +2764,7 @@ bool game_is_paused() {
 	return g_paused;
 }
 
-// ---- 曲の終わりの演出(太鼓の達人の素材。人と扇は出さない)
+// ---- 曲の終わりの演出
 static void start_endfx(double t) {
 	GameResult r;
 	game_get_result(&r);
@@ -2800,7 +2861,7 @@ static void draw_number(int value, int sprite0, float right_x, float y, float st
 static void draw_gauge_at(float x0, float width, float soul_x, double value, int norma_value, int soul_value) {
 
 	if (soul_value <= 0) return;
-	// 本家と同じく 50 マス(2%)単位で増減させ、目盛りとたまった分の端をそろえる
+	// 50 マス(2%)単位で増減させ、目盛りとたまった分の端をそろえる
 	const int SEGS = 50;
 	int step = gauge_step(value);
 	int nseg = (int)lround((double)norma_value * SEGS / soul_value);	// ノルマも目盛りの上に置く
@@ -2845,7 +2906,7 @@ static void draw_gauge_at(float x0, float width, float soul_x, double value, int
 		}
 		// 右端の丸み(満タン時のみ)
 		if (full) draw_round_rect(x0 + width - h, y, h, h, r, UI_GOLD);
-		// 満タンの時は虹色(太鼓の達人の絵を 8 コマ流す)。両端の丸みは絵の端の色で塗る
+		// 満タンの時は虹色(絵を 8 コマ流す)。両端の丸みは絵の端の色で塗る
 		if (full) {
 			static const u32 RB_CAP[8][2] = {
 				{ 0xFF5599, 0xCC66FF }, { 0xFF55EE, 0x8888FF }, { 0xCC66FF, 0x77FFFF }, { 0x8888FF, 0x77FF77 },
@@ -2860,7 +2921,7 @@ static void draw_gauge_at(float x0, float width, float soul_x, double value, int
 		// つや(バー全体で一続き)
 		if (body_end > x0 + r) draw_rect(x0 + r, y + 1, body_end - (x0 + r), 3, 0xFFFFFF, full ? 0.2f : 0.3f);
 	}
-	// 目盛り(本家と同じく 50 マス = 2% ごとの縦線。最初と最後の1本は丸みにかかるが、そこは高さがほぼ同じなので同じ長さで引く)
+	// 目盛り(50 マス = 2% ごとの縦線。最初と最後の1本は丸みにかかるが、そこは高さがほぼ同じなので同じ長さで引く)
 	for (int i = 1; i < 50; i++) {
 		float lx = x0 + width * i / 50.0f;
 		draw_rect(floorf(lx), y + 1, 1, h - 2, 0x000000, 0.35f);	// 整数の位置に引かないと、線ごとに太さがばらつく
@@ -2901,7 +2962,7 @@ static void draw_emblem(int course) {
 	draw_gradient_v(2, 86 + 28, 60, 26, col, 0x000000, 0.0f);
 	draw_round_rect(2, 86, 60, 56, 8, 0x000000, 0.15f);
 	draw_rect(10, 87, 44, 1, 0xFFFFFF, 0.35f);
-	// 段位道場とタワーも他と同じく文字入りの絵(tools/effects/mkemblem.py で作る)
+	// 段位道場とタワーも他と同じく文字入りの絵
 	if (c == COURSE_DAN) draw_sprite(SPRITE_EMBLEM_DAN, 32, 114);
 	else if (c == COURSE_TOWER) draw_sprite(SPRITE_EMBLEM_TOWER, 32, 114);
 	else draw_sprite(SPRITE_EMBLEM_EASY + c, 32, 114);	// 枠(x 2〜62, y 86〜142)の中心
@@ -2920,9 +2981,33 @@ static void update_floor(double t) {
 }
 
 #define TOWER_X   200.0f		// 塔の中心
-#define TOWER_W   76.0f
-#define TOWER_FH  26.0f			// 1 階の高さ
-#define TOWER_BASE 44.0f		// どんが立っている階の床の高さ
+#define TOWER_FH  34.0f			// 1 階の高さ(絵と同じ)
+#define TOWER_BASE 58.0f		// 登っているキャラクターの立つ階の床の高さ
+
+// タワーの背景の絵(gfx/tower.t3s)。タワーの譜面の時だけ読み込む
+enum {
+	TI_FLOOR0, TI_FLOOR1, TI_TOP, TI_PLAQUE, TI_STONE, TI_MOUNTAIN, TI_TOWN, TI_CLOUD0, TI_CLOUD1, TI_SEA, TI_SUN, TI_MOON,
+	TI_CLIMB0, TI_CLIMB1, TI_CLIMB2, TI_HILL, TI_FLOOR2, TI_NUMBER
+};
+static C2D_SpriteSheet g_tower_sheet = NULL;
+
+static void tower_sheet_load() {
+	if (g_tower_sheet) return;
+	g_tower_sheet = C2D_SpriteSheetLoad("romfs:/gfx/tower.t3x");
+	if (g_tower_sheet && C2D_SpriteSheetCount(g_tower_sheet) < TI_NUMBER) { C2D_SpriteSheetFree(g_tower_sheet); g_tower_sheet = NULL; }
+}
+static void tower_sheet_free() {
+	if (g_tower_sheet) { C2D_SpriteSheetFree(g_tower_sheet); g_tower_sheet = NULL; }
+}
+// 左上の位置で描く。night = 夜の色へ寄せる割合
+static void draw_ti(int id, float x, float y, float night = 0, float alpha = 1) {
+	if (!g_tower_sheet || alpha <= 0) return;
+	const C2D_Image img = C2D_SpriteSheetGetImage(g_tower_sheet, id);
+	if (y >= TOP_HEIGHT || y + img.subtex->height <= 0 || x >= TOP_WIDTH || x + img.subtex->width <= 0) return;
+	C2D_ImageTint tint;
+	C2D_PlainImageTint(&tint, color_rgb(0x1A1F58, alpha), night);
+	C2D_DrawImageAt(img, x, y, 0.0f, &tint, 1.0f, 1.0f);
+}
 
 // 階の上がり具合(上がった直後 0.45 秒で次の階へ動く)
 static float tower_climb(double t) {
@@ -2944,94 +3029,80 @@ static int mix_rgb(int a, int b, float f) {
 	return r;
 }
 
+static float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+
 static void draw_tower_bg(double t) {
 
-	float prog = (float)(g_floor - 1) / (g_floor_total > 1 ? g_floor_total - 1 : 1);
-	// 空: 上るほど夜空に近づく
-	int top = mix_rgb(0x3C6FB8, 0x1A2458, prog);
-	int bottom = mix_rgb(0x8FB6E0, 0x4A3C86, prog);
-	draw_gradient_v(0, 0, TOP_WIDTH, TOP_HEIGHT, top, bottom);
-	for (int i = 0; i < 26; i++) {		// 星(高い所ほど見える)
+	const float prog = (float)(g_floor - 1) / (g_floor_total > 1 ? g_floor_total - 1 : 1);
+	const float climb = tower_climb(t);
+	float fv = (float)(g_floor - 1) - (1 - climb);	// 今いる階(途中も)
+	if (fv < 0) fv = 0;
+	const float up = fv * TOWER_FH;		// 登った高さ(ドット)
+
+	// 空: 昼 → 夕方 → 宵 → 夜。登るほど進む
+	static const int SKY[4][2] = { { 0x4A9EE8, 0xBEE8FA }, { 0x6078CE, 0xFFBE8C }, { 0x24286E, 0x965496 }, { 0x0C1036, 0x34307A } };
+	float q = prog * 3;
+	int i0 = (int)q;
+	if (i0 > 2) i0 = 2;
+	draw_gradient_v(0, 0, TOP_WIDTH, TOP_HEIGHT, mix_rgb(SKY[i0][0], SKY[i0 + 1][0], q - i0), mix_rgb(SKY[i0][1], SKY[i0 + 1][1], q - i0));
+	const float night = clamp01((prog - 0.35f) / 0.4f);
+	if (night > 0) for (int i = 0; i < 30; i++) {	// 星
 		unsigned h = (unsigned)i * 2654435761u;
-		float sx = (float)(h % TOP_WIDTH), sy = (float)((h >> 9) % 150);
-		float tw = 0.5f + 0.5f * sinf((float)t * 2.0f + i);
-		draw_circle(sx, sy, 0.8f + (h >> 20) % 2 * 0.5f, 0xFFFFFF, prog * 0.7f * tw);
+		float sx = (float)(h % TOP_WIDTH), sy = (float)((h >> 9) % 210);
+		float tw = 0.6f + 0.4f * sinf((float)t * 2.0f + i);
+		draw_circle(sx, sy, 0.8f + (h >> 20) % 2 * 0.5f, 0xFFFFFF, night * tw);
 	}
-	// 雲(ゆっくり流れる)
-	for (int i = 0; i < 4; i++) {
-		float cx = fmodf((float)t * (6 + i * 2) + i * 113.0f, TOP_WIDTH + 120) - 60;
-		float cy = 20.0f + i * 47.0f;
-		draw_circle(cx, cy, 14, 0xFFFFFF, 0.10f);
-		draw_circle(cx + 14, cy + 3, 11, 0xFFFFFF, 0.10f);
-		draw_circle(cx - 13, cy + 4, 9, 0xFFFFFF, 0.10f);
+	draw_ti(TI_SUN, 312, 2 + prog * 90, 0, clamp01((0.55f - prog) / 0.15f));
+	draw_ti(TI_MOON, 314, 24 - 20 * clamp01((prog - 0.45f) / 0.3f), 0, clamp01((prog - 0.45f) / 0.15f));
+
+	// 遠くの景色(遠いものほどゆっくり下がる)
+	const float dark = night * 0.55f;
+	draw_ti(TI_MOUNTAIN, 0, 146 + prog * 100, dark);
+	for (int i = 0; i < 4; i++) {	// 雲(流れながら、登ると下がって上からまた出てくる)
+		const float cx = fmodf((float)t * (5 + i * 2) + i * 137.0f, TOP_WIDTH + 100) - 96;
+		const float cy = fmodf(12.0f + i * 71.0f + up * (0.25f + 0.08f * i), TOP_HEIGHT + 40) - 38;
+		draw_ti(TI_CLOUD0 + (i & 1), cx, cy, dark, 0.9f);
+	}
+	const float ground = TOWER_BASE + up + 28;	// 丘の絵の上端(石垣の下端が地面に来る)
+	if (ground < TOP_HEIGHT) {
+		draw_ti(TI_HILL, 0, ground, dark);
+		draw_rect(0, ground + 35.5f, TOP_WIDTH, TOP_HEIGHT, 0x3E8056);
+	}
+	draw_ti(TI_TOWN, 0, 184 + fv * 20, dark);
+	const float sea = clamp01((prog - 0.3f) * 5);	// 雲海(高い所。左右につなげて流す)
+	if (sea > 0) {
+		const float x = -fmodf((float)t * 7, 400);
+		draw_ti(TI_SEA, x, TOP_HEIGHT - 50 * sea, dark);
+		draw_ti(TI_SEA, x + 399.5f, TOP_HEIGHT - 50 * sea, dark);
 	}
 
-	// 塔: どんの立つ階が TOWER_BASE に来るよう、階が上がると下へ流れる
-	float fv = (float)(g_floor - 1) - (1 - tower_climb(t));	// 今いる階(途中も)
-	if (fv < 0) fv = 0;
-	const float x0 = TOWER_X - TOWER_W / 2;
-	int k0 = (int)fv - 8, k1 = (int)fv + 3;
-	for (int k = k0; k <= k1; k++) {
-		float y = TOWER_BASE - (k + 1 - fv) * TOWER_FH;		// k 階の上端
-		if (y > TOP_HEIGHT || y + TOWER_FH < 0) continue;
-		if (k < 0) {	// 地面
-			draw_rect(0, y, TOP_WIDTH, TOWER_FH, k == -1 ? 0x4E9A3A : 0x3A6E2A);
-			if (k == -1) draw_rect(0, y, TOP_WIDTH, 3, 0x7CCB5A);
-			continue;
-		}
-		if (k >= g_floor_total) {	// 屋上: 屋根と旗
-			if (k == g_floor_total) {
-				for (int r = 0; r < 6; r++) {
-					float w = TOWER_W + 10 - r * 14;
-					draw_rect(TOWER_X - w / 2, y + TOWER_FH - (r + 1) * 4, w, 4, r % 2 ? 0xB33224 : 0xC8402E);
-				}
-				draw_rect(TOWER_X - 1, y - 12, 2, 18, 0x5A4030);
-				float wave = sinf((float)t * 6) * 2;
-				draw_rect(TOWER_X + 1, y - 12, 14, 8 + wave * 0.3f, 0xFFE14A);
+	// 塔: 立っている階の床が TOWER_BASE に来るよう、階が上がると下へ流れる。軒が下の階にかぶるので、下の階から描く
+	if (g_tower_sheet) {
+		const float x0 = TOWER_X - 74, shade = night * 0.18f;
+		draw_ti(TI_STONE, TOWER_X - 88, TOWER_BASE + up, shade);
+		static const int FLOOR[6] = { TI_FLOOR0, TI_FLOOR1, TI_FLOOR0, TI_FLOOR2, TI_FLOOR1, TI_FLOOR0 };	// 階の絵の並び(同じ絵が規則正しく並ばないように)
+		for (int k = (int)fv - 7; k <= (int)fv + 2; k++) {
+			if (k < 0 || k > g_floor_total) continue;
+			const float y = TOWER_BASE - (k + 1 - fv) * TOWER_FH;	// k 階の上端
+			if (k == g_floor_total) { draw_ti(TI_TOP, x0, y + 11, shade); continue; }	// 屋根(最上階の軒に重ねる)
+			draw_ti(FLOOR[(unsigned)(k * 7 + k / 5) % 6], x0, y, shade);
+			if ((k + 1) % 10 == 0 || k + 1 == g_floor_total) {	// 10 階ごとの額
+				char buf[16];
+				snprintf(buf, sizeof(buf), "%dF", k + 1);
+				draw_ti(TI_PLAQUE, TOWER_X + 25, y + 15);
+				draw_text_fit(TOWER_X + 42, y + 17.5f, 0.32f, 0xFFE9A0, buf, 28, ALIGN_CENTER);
 			}
-			continue;
 		}
-		int stone = k % 2 ? 0x8A7E6E : 0x958977;
-		draw_rect(x0, y, TOWER_W, TOWER_FH, stone);
-		draw_rect(x0, y, TOWER_W, 1.5f, 0x5E5446);						// 目地
-		float off = (k % 2) ? 0 : 9;
-		for (float bx = x0 + off; bx < x0 + TOWER_W; bx += 18) draw_rect(bx, y + 1.5f, 1, TOWER_FH / 2 - 1.5f, 0x6E6454);
-		draw_rect(x0, y + TOWER_FH / 2, TOWER_W, 1, 0x6E6454);
-		draw_round_rect(TOWER_X - 7, y + 6, 14, 16, 6, 0x2A2238);			// 窓
-		if ((k + 1) % 10 == 0 || k + 1 == g_floor_total) {					// 10 階ごとの印
-			char buf[12];
-			snprintf(buf, sizeof(buf), "%dF", k + 1);
-			draw_text(x0 + TOWER_W - 4, y + 7, 0.32f, 0xFFFFFF, buf, ALIGN_RIGHT);
-		}
-		draw_rect(x0 - 3, y, 3, TOWER_FH, 0x6A604F);							// 縁
-		draw_rect(x0 + TOWER_W, y, 3, TOWER_FH, 0x6A604F);
 	}
 
 	draw_rect(0, 204, TOP_WIDTH, TOP_HEIGHT - 204, 0x000000, 0.45f);	// 判定数が明るい空の上でも読めるよう暗くする
-	// どん(塔の前の足場に立つ。階が上がる時は跳ねて上る。疲れている時はゆっくり揺れる)
-	bool tired = !(g_life / (float)g_life_max >= 0.2f && !(g_life == 1 && g_life_max != 1));
-	float ce = (float)((t - g_floor_t) / 0.45);
-	float hop = (ce >= 0 && ce < 1) ? sinf(ce * 3.14159f) * 12 : 0;
-	float sway = tired ? sinf((float)t * 3) * 1.5f : 0;
-	float bob = (!tired && hop == 0) ? fabsf(sinf((float)t * 4)) * 1.0f : 0;
-	draw_rect(TOWER_X - 24, TOWER_BASE, 48, 4, 0x5E5446);			// 足場
-	draw_rect(TOWER_X - 24, TOWER_BASE, 48, 1, 0xB8AC98);
-	float cx = TOWER_X + sway, cy = TOWER_BASE - 13 - hop - bob;
-	float a = g_tower_over ? 0.45f : 1.0f;
-	draw_circle(TOWER_X, TOWER_BASE + 1, 8 - hop * 0.3f, 0x000000, 0.25f);	// 影
-	draw_circle(cx - 5, cy + 11, 3, 0x2A1810, a);						// 足
-	draw_circle(cx + 5, cy + 11, 3, 0x2A1810, a);
-	draw_circle(cx - 11, cy + 2 + (hop > 0 ? -4 : 0), 2.5f, 0xF0442E, a);	// 手
-	draw_circle(cx + 11, cy + 2 + (hop > 0 ? -4 : 0), 2.5f, 0xF0442E, a);
-	draw_circle(cx, cy, 11, 0x2A1810, a);								// 胴(太鼓)
-	draw_circle(cx, cy, 10, 0xFFFFFF, a);
-	draw_circle(cx, cy, 8.5f, 0xF0442E, a);
-	draw_rect(cx - 4.5f, cy - 3, 2, tired ? 1.2f : 3, 0x1A0A0A, a);		// 目
-	draw_rect(cx + 2.5f, cy - 3, 2, tired ? 1.2f : 3, 0x1A0A0A, a);
-	draw_circle(cx, cy + 3, tired ? 1.2f : 2.2f, 0x6A1010, a);			// 口
-	draw_circle(cx - 6, cy + 1, 1.6f, 0xFF9AA8, a * 0.8f);				// ほっぺ
-	draw_circle(cx + 6, cy + 1, 1.6f, 0xFF9AA8, a * 0.8f);
-	if (tired && !g_tower_over) draw_circle(cx + 10, cy - 9 + fmodf((float)t * 8, 6), 2, 0x8FD0FF);	// 汗
+	// 登っているキャラクター(階が上がる時は跳ねて上る。ライフが少ない時は疲れた顔)
+	const bool tired = !(g_life / (float)g_life_max >= 0.2f && !(g_life == 1 && g_life_max != 1));
+	const float ce = (float)((t - g_floor_t) / 0.45);
+	const bool hop = ce >= 0 && ce < 1;
+	const float hy = hop ? sinf(ce * 3.14159f) * 10 : 0;
+	const float sway = tired ? sinf((float)t * 3) * 1.5f : 0, bob = !tired && !hop ? fabsf(sinf((float)t * 4)) * 1.5f : 0;
+	draw_ti(hop && !g_tower_over ? TI_CLIMB1 : tired ? TI_CLIMB2 : TI_CLIMB0, TOWER_X - 20 + sway, TOWER_BASE - 35 - hy - bob, 0, g_tower_over ? 0.45f : 1.0f);
 }
 
 static void draw_floor_counter() {
@@ -3068,13 +3139,13 @@ static void draw_lane_base() {
 	// レーン下の帯(ノーツの文字を出す所)
 	draw_gradient_v(x, y + h, w, SENOTE_BAND_H, 0x2A3260, 0x1B2146);
 	draw_rect(x, y + h, w, 1, 0xFFFFFF, 0.18f);
-	draw_gogo_lane(x + w / 2, y + h / 2);	// ゴーゴータイムのレーン(太鼓の達人の絵)
+	draw_gogo_lane(x + w / 2, y + h / 2);	// ゴーゴータイムのレーン
 	// 叩いた時のレーンの光(ドンは赤、カッは青。判定枠の側から右へ薄くなる)
 	double fe = g_now - g_lane_flash_t;
 	if (g_lane_flash_t > -1e8 && fe >= 0 && fe < LANE_FLASH_TIME) {
 		C2D_Sprite* sp = &g_sprites[g_lane_flash_color == 2 ? SPRITE_LANE_FLASH_KATSU : SPRITE_LANE_FLASH_DON];
 		C2D_ImageTint tint;
-		C2D_AlphaImageTint(&tint, (float)(1.0 - fe / LANE_FLASH_TIME) * 0.3f);	// 本家くらいの控えめな光
+		C2D_AlphaImageTint(&tint, (float)(1.0 - fe / LANE_FLASH_TIME) * 0.3f);	// 控えめな光
 		C2D_DrawImageAt(sp->image, x, y, 0.0f, &tint, w / sp->image.subtex->width, h / sp->image.subtex->height);
 	}
 }
@@ -3323,7 +3394,11 @@ static void draw_dan_panel(double t) {
 	const DanSong& d = g_chart.dan[k];
 	int pick[4];
 	size_t ne = exam_pick(k, pick, 4);
+#ifdef TJA_DEMO
+	const float py = g_demo_view ? 165 : 156, rh = 12;	// 歌詞の帯と重ならないように
+#else
 	const float py = 156, rh = 12;
+#endif
 	float h = 20 + rh * ne;
 	if (h < 34) h = 34;
 	// 条件が4つの時は進み具合バーの所まで伸びるので、透けないようにする
@@ -3397,7 +3472,7 @@ static void draw_lane() {
 }
 
 // ゴーゴータイムの判定枠の炎(魂ゲージより手前に出す)。4 コマを 1 秒に 15 回切り替えて揺らす
-// ---- ゴーゴータイムの判定枠の炎とレーン(太鼓の達人3DSの lane.anm の gogo_start / gogo_loop / gogo_end と同じ動き)
+// ---- ゴーゴータイムの判定枠の炎とレーン(始まり・くり返し・終わり)
 // 1コマ = 2/60秒。炎の絵(SPRITE_GOGO_FIRE0〜7)を判定枠の中心からの矩形(左,右,上,下)に引き伸ばして描く
 struct GogoFireKey { signed char img; short x0, x1, y0, y1; unsigned char a; unsigned char lane_h, lane_a; };
 static const GogoFireKey GOGO_START[] = {	// 小さい炎が大きく燃え上がって、いつもの大きさに戻る。レーンは上下に開く
@@ -3457,10 +3532,10 @@ static void draw_gogo_lane(float cx, float cy) {
 static void draw_gogo_fire() {
 	const GogoFireKey* k = gogo_key();
 	if (k == NULL || k->img < 0) return;
-	// 大きさは lane.anm のまま。始まりの燃え上がりだけ、いつもの炎のいちばん大きいコマ(高さ 104)までに抑える
+	// 始まりの燃え上がりだけ、いつもの炎のいちばん大きいコマ(高さ 104)までに抑える
 	float sc = 1.0f, h = (float)(k->y1 - k->y0);
 	if (h > 104) sc *= 104 / h;
-	// 炎は半透明にして、後ろのレーンや魂ゲージが透けて見えるようにする(太鼓の達人3DSの見た目に合わせる)
+	// 炎は半透明にして、後ろのレーンや魂ゲージが透けて見えるようにする
 	const float FIRE_ALPHA = 0.72f;
 	draw_sprite_rect(SPRITE_GOGO_FIRE0 + k->img, g_jx + k->x0 * sc, g_jy + k->y0 * sc, g_jx + k->x1 * sc, g_jy + k->y1 * sc, k->a / 255.0f * FIRE_ALPHA);
 	draw_sprite_alpha(SPRITE_JUDGE_CIRCLE, g_jx, g_jy, 0.55f);	// 判定枠は炎の上に透かして重ねる(炎で橙色に光って見える)
@@ -3548,7 +3623,7 @@ static void draw_ki(int id, float x, float y, float scale = 1.0f, float alpha = 
 	C2D_DrawImageAt(img, x - w * cx, y - h * cy, 0.0f, alpha < 1 ? &tint : NULL, scale, scale);
 }
 
-// 画面の上の大きいくす玉(本家 3DS と同じく、元の大きさで画面の真ん中に出す)
+// 画面の上の大きいくす玉(元の大きさで画面の真ん中に出す)
 #define KUSU_X ((float)(TOP_WIDTH / 2))
 #define KUSU_Y 76.0f			// 玉の中心
 #define KUSU_BALL_CY 192.0f		// 閉じた絵の中での玉の中心の高さ(px)
@@ -3558,15 +3633,18 @@ static void draw_ki(int id, float x, float y, float scale = 1.0f, float alpha = 
 
 // 叩いた数が増えると出る集中線(左半分の絵を反転して右にも出す)
 static void draw_kusu_lines(double t, float a) {
-	int f = (int)(t * 15) % 3;
+	if (!g_kusu_sheet || a <= 0) return;
+	int f = (int)(t * 20) % 3;
 	draw_ki(KI_LINES0 + f, 0, 0, 1.0f, a, 0, 0);
-	// 右半分は、左半分を画面の中心で 180 度回して描く(放射状の線なので自然につながる。左右反転は描かれない)
-	if (g_kusu_sheet && a > 0) {
-		C2D_Image img = ki_image(KI_LINES0 + f);
-		C2D_ImageTint tint;
-		C2D_AlphaImageTint(&tint, a > 1 ? 1 : a);
-		C2D_DrawImageAtRotated(img, TOP_WIDTH - img.subtex->width / 2.0f, img.subtex->height / 2.0f, 0.0f, (float)M_PI, a < 1 ? &tint : NULL, 1.0f, 1.0f);
-	}
+	// 右半分は左右を反転した絵(拡大率を負にすると描かれないので、絵の左右を入れ替えて描く)
+	C2D_Image img = ki_image(KI_LINES0 + f);
+	Tex3DS_SubTexture st = *img.subtex;
+	st.left = img.subtex->right;
+	st.right = img.subtex->left;
+	img.subtex = &st;
+	C2D_ImageTint tint;
+	C2D_AlphaImageTint(&tint, a > 1 ? 1 : a);
+	C2D_DrawImageAt(img, TOP_WIDTH - st.width, 0, 0.0f, a < 1 ? &tint : NULL, 1.0f, 1.0f);
 }
 
 static void draw_kusu_count(float cx, float cy, int v, float scale = 1.0f) {
@@ -3587,16 +3665,20 @@ static void draw_kusu_break(double e) {
 	int stage = e < 0.07 ? 0 : e < 0.14 ? 1 : e < 0.21 ? 2 : 3;
 	static const float OY[4] = { 0, 0, -4, 0 };	// 半球の上端がそろうように
 	draw_ki(KI_OPEN0 + stage, KUSU_X, KUSU_OPEN_TOP + OY[stage], 1.0f, a, 0.5f, 0.0f);
-	// 光の粒(位置は時刻から決めるので、ポーズしても乱れない)
-	for (int i = 0; i < 6; i++) {
-		double se = e - 0.1 - i * 0.08;
-		if (se < 0 || se >= 13 / 30.0) continue;
-		unsigned h = (unsigned)(i + 1) * 2654435761u;
-		float x = KUSU_X + (float)((int)(h % 300) - 150);
-		float y = 20 + (float)((h >> 9) % 160);
-		draw_ki(KI_SPARK0 + (int)(se * 30), x, y, 2.0f, a);
+	// 集中線は、割れた後も半分の濃さで残る(遅れて割った時は、そこから濃くなっていく)
+	float la = g_kusu_late ? 0.5f + 0.5f * (float)(e / 0.95) : 0.5f;
+	draw_kusu_lines(g_kusu_fx_t + e, (la > 1 ? 1 : la) * a);
+	// 光の粒。左右対称に、上 → 下 → 横 → 上 と 4 回はじける(遅れて割った時は出ない)
+	if (!g_kusu_late) {
+		static const struct { float dx, y; int start; } SP[4] = { { 138, 37, 1 }, { 115, 210, 11 }, { 161, 118, 20 }, { 149, 26, 29 } };	// start は 1/60 秒
+		for (int i = 0; i < 4; i++) {
+			int k = (int)(e * 60) - SP[i].start;
+			if (k < 0 || k >= 13) continue;
+			draw_ki(KI_SPARK0 + k, KUSU_X - SP[i].dx, SP[i].y, 2.25f);
+			draw_ki(KI_SPARK0 + k, KUSU_X + SP[i].dx, SP[i].y, 2.25f);
+		}
 	}
-	// 点数(遅れて割ると 1000 点)。本家の動画を 1コマずつ測った流れ:
+	// 点数(遅れて割ると 1000 点)。流れ:
 	// 小さく出て一気に拡大(〜0.13秒) → 大きいまま少し(〜0.2秒) → 等倍へ縮む(〜0.33秒)
 	// → 白く光る(〜0.5秒) → そのまま → 拡大しながら薄くなって消える(0.83〜1.0秒)
 	if (!g_opt.shinuchi) {	// 真打は割った時の点が無い
@@ -3631,19 +3713,20 @@ static void draw_kusudama_big(double t) {
 	if (act) {
 		double e = t - act->time;
 		float drop = e < 0.2 ? (float)((1.0 - e / 0.2) * (1.0 - e / 0.2)) * 160 : 0;
-		// 叩いている間は、玉が少し膨らんだり縮んだりする(本家を測ると、幅が 3% ほど、約 0.13 秒周期。上端を基準にする)
+		// 叩いている間は、玉が少し膨らんだり縮んだりする(幅が 3% ほど、約 0.13 秒周期。上端を基準にする)
 		float sc = 1.0f;
 		double he = t - g_kusu_hit_t;
 		if (he >= 0 && he < 0.2) sc = 1.0f + 0.016f * (1.0f - cosf((float)(t * 2 * M_PI * 7.5)));
-		// 集中線は叩くほど少しずつ濃くなる(本家と同じく、1 割を過ぎたころから出始め、9 割で一番濃い)
-		float lr = act->balloon_need > 0 ? (float)act->hits / act->balloon_need : 0;
-		if (lr > 0.1f) draw_kusu_lines(t, lr < 0.9f ? (lr - 0.1f) / 0.8f : 1.0f);
 		float cy = KUSU_Y - drop;
 		const float r = 85.0f;	// 玉の半径
 		float kx, ky;
 		if (note_kusu(KI_BALL, &kx, &ky)) draw_ki(KI_BALL, KUSU_X, cy, sc, 1.0f, kx, ky);	// スキンの絵は大きさが違ってもよいように、玉の中心で合わせる
 		else draw_ki(KI_BALL, KUSU_X, cy - r, sc, 1.0f, 0.5f, (KUSU_BALL_CY - r) / 282.0f);	// 玉の上端を基準に拡大縮小
-		draw_kusu_count(KUSU_X, cy + 32, act->balloon_need - act->hits);	// 数字は拡大しない。本家と同じく玉の中心より下(半径の 4 割ほど)	// 残りの数だけ出す(「連タッチ!!」の文字は出さない)
+		// 集中線は、必要な数の 1/6 を叩くごとに 20% ずつ濃くなる(最初の 1/6 は出ない)。玉の手前に描く
+		int ls = act->balloon_need > 0 ? act->hits * 6 / act->balloon_need : 0;
+		if (ls > 5) ls = 5;
+		if (ls > 0) draw_kusu_lines(t, ls * 0.2f);
+		draw_kusu_count(KUSU_X, cy + 32, act->balloon_need - act->hits);	// 数字は拡大しない。玉の中心より下(半径の 4 割ほど)	// 残りの数だけ出す(「連タッチ!!」の文字は出さない)
 		return;
 	}
 
@@ -4517,7 +4600,11 @@ void game_update(int don, int katsu) {
 #ifdef TJA_DEMO
 		demo_update(t);
 #endif
+#ifdef TJA_DEMO
+		if (g_tower && !g_demo_view) update_floor(t);
+#else
 		if (g_tower) update_floor(t);
+#endif
 		update_jpos(t);
 		update_lyrics(t);
 		update_notes(t, don, katsu);

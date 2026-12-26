@@ -5,9 +5,11 @@
 //   <歌詞の先頭>|<その歌詞が出てからの秒>|<命令>
 //     命令: char・dancer・note・bg・tone <枠> / special <SPECIAL_BIT の値> / dyn <曲の速さ>
 //           mine <秒> <%> / aval <秒>(その間の音符だけ、掃海・雪崩にする)
+//           view <0 = 元に戻す / 1 = 段位道場 / 2 = タワー>(画面の表示だけをそれぞれのものにする)
 #ifdef TJA_DEMO
 #define DEMO_BANK 4
 #include <string>
+void draw_demo_fonts();	// 中国語・韓国語の文字も読んでおく(歌詞で多言語を見せるため)
 void donchan_demo_load(int slot, const std::string& id);
 void donchan_demo_set(int slot);
 void dancer_demo_load(int slot, const std::string& id);

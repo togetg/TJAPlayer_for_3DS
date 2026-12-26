@@ -58,7 +58,37 @@ static void update_lang_font() {
 	g_sys_alter = C2D_FontGetInfo(NULL)->alterCharIndex;
 }
 
+#ifdef TJA_DEMO
+#include "demo.h"
+static C2D_Font g_demo_font[2];
+void draw_demo_fonts() {
+	static const CFG_Region R[2] = { CFG_REGION_CHN, CFG_REGION_KOR };
+	for (int i = 0; i < 2; i++) if (!g_demo_font[i]) g_demo_font[i] = C2D_FontLoadSystem(R[i]);
+}
+static C2D_Font demo_font(const char* text) {	// 本体の文字に無い字がある時だけ、全部そろっている方
+	if (!g_demo_font[0] && !g_demo_font[1]) return NULL;
+	C2D_Font fs[3] = { NULL, g_demo_font[0], g_demo_font[1] };
+	for (int i = 0; i < 3; i++) {
+		if (i && !fs[i]) continue;
+		const u16 alter = C2D_FontGetInfo(fs[i])->alterCharIndex;
+		bool ok = true;
+		for (const u8* p = (const u8*)text; *p && ok; ) {
+			u32 cp;
+			ssize_t n = decode_utf8(&cp, p);
+			if (n <= 0) break;
+			p += n;
+			if (cp >= 0x80 && C2D_FontGlyphIndexFromCodePoint(fs[i], cp) == alter) ok = false;
+		}
+		if (ok) return fs[i];
+	}
+	return NULL;
+}
+#endif
+
 static C2D_Font pick_font(const char* text) {
+#ifdef TJA_DEMO
+	if (g_lang_font == NULL) return demo_font(text);
+#endif
 	if (g_lang_font == NULL) return NULL;
 	u32 h = 2166136261u;
 	bool ascii = true;

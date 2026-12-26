@@ -122,9 +122,9 @@ enum SPRITE_KND {
 	SPRITE_JUDGE_FACE_PERFECT, SPRITE_JUDGE_FACE_NICE,	// 叩いた時に判定枠に出る顔(良: 黄色、可: 白)。小さい音符
 	SPRITE_JUDGE_FACE_BIG_PERFECT, SPRITE_JUDGE_FACE_BIG_NICE,	// 大きい音符
 	SPRITE_UI_STAR,	// 難易度の★(半径 5.4 ドット。ふちをなめらかにした白い星を、色を付けて描く)
-	SPRITE_COUNT_1,	// 再開のカウントダウンの数字 1〜3(tools/effects/mkcount.py で作る。影つき)
+	SPRITE_COUNT_1,	// 再開のカウントダウンの数字 1〜3(影つき)
 	SPRITE_COUNT_2, SPRITE_COUNT_3,
-	SPRITE_UI_HEART, SPRITE_UI_HEART_L,	// お気に入りのハート(白。色を付けて描く。tools/effects/mkheart.py)
+	SPRITE_UI_HEART, SPRITE_UI_HEART_L,	// お気に入りのハート(白。色を付けて描く)
 	SPRITES_NUMBER,
 	// 本体には絵が無く、ノーツのスキンにある時だけ使うもの(導火線連打。無ければプログラムで描く)
 	SPRITE_FUSE = SPRITES_NUMBER, SPRITE_FUSE_ANIM, SPRITE_FUSE_INT, SPRITE_FUSE_END,
